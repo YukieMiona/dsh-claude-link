@@ -122,6 +122,8 @@ export const CLAUDE_PLAN_FEEDBACK_PATH = '/plugins/dsh-claude/plan/feedback'
 /** Title of the transcript row that shows the reviewer's own plan notes; the
  *  renderer keys its label on it. */
 export const PLAN_FEEDBACK_TITLE = 'Plan sent back for changes'
+/** Title of the row for a message from another Claude session. */
+export const PEER_MESSAGE_TITLE = 'Message from another Claude session'
 export const CLAUDE_PROMPTS_PATH = '/plugins/dsh-claude/prompts'
 export const CLAUDE_PROMPT_NAME_PATH = '/plugins/dsh-claude/prompts/name'
 export const CLAUDE_PROMPT_REFINE_PATH = '/plugins/dsh-claude/prompts/refine'

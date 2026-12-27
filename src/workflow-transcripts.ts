@@ -19,7 +19,7 @@ import { join } from 'node:path'
 /** One read takes at most this much of a file; the rest comes next time. */
 const MAX_READ_BYTES = 512 * 1024
 
-interface AgentFile {
+export interface TranscriptFile {
   readonly path: string
   /** Bytes read so far; always just after a newline. */
   offset: number
@@ -28,7 +28,7 @@ interface AgentFile {
 export class WorkflowTranscripts {
   readonly #configDir: string
   readonly #sessionDirs = new Map<string, string>()
-  readonly #files = new Map<string, AgentFile>()
+  readonly #files = new Map<string, TranscriptFile>()
 
   constructor(configDir = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')) {
     this.#configDir = configDir
@@ -89,7 +89,9 @@ export class WorkflowTranscripts {
   }
 }
 
-async function readNewLines(file: AgentFile): Promise<unknown[]> {
+/** The lines added to a transcript since the last read, parsed. `wanted`
+ *  leaves out a line before the parse. */
+export async function readNewLines(file: TranscriptFile, wanted: (line: string) => boolean = () => true): Promise<unknown[]> {
   const handle = await open(file.path, 'r')
   try {
     const { size } = await handle.stat()
@@ -109,7 +111,7 @@ async function readNewLines(file: AgentFile): Promise<unknown[]> {
     const text = buffer.subarray(0, end).toString('utf8')
     const lines: unknown[] = []
     for (const line of text.split('\n')) {
-      if (line.trim().length === 0) continue
+      if (line.trim().length === 0 || !wanted(line)) continue
       try {
         lines.push(JSON.parse(line))
       } catch {

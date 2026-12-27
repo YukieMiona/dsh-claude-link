@@ -25,6 +25,7 @@ import {
   PHONE_NOTICE_DEFAULT_DELAY, PHONE_NOTICE_DELAYS, PHONE_NOTICE_URL_MAX,
   type PhoneNoticeDelay, type PhoneNoticeResult, type SessionNoticeEvent,
 } from './constants.ts'
+import { sessionTitle } from './events.ts'
 import { permissionQuestionTools } from './permission.ts'
 
 const TITLE_MAX = 120
@@ -301,18 +302,6 @@ export class PhoneNotifier {
   }
 }
 
-/** The newest `session/title` of the log. */
-function titleOf(session: Session): string | undefined {
-  const events = session.snapshotEvents()
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]
-    if ((event?.type as string | undefined) !== 'session/title') continue
-    const title = (event?.data as { title?: unknown }).title
-    return typeof title === 'string' ? title : undefined
-  }
-  return undefined
-}
-
 /** Turn the Host's events of this plugin's sessions into notices. */
 export function mountPhoneNotices(
   ctx: Context,
@@ -322,7 +311,7 @@ export function mountPhoneNotices(
   /** Open approvals, by id: how to drop the notice of each. */
   const approvals = new Map<string, () => void>()
   const notify = (session: Session, event: SessionNoticeEvent, tool?: string): (() => void) =>
-    notifier.schedule({ sessionId: session.id as string, event, tool, title: () => titleOf(session) })
+    notifier.schedule({ sessionId: session.id as string, event, tool, title: () => sessionTitle(session.snapshotEvents()) })
 
   const stopEvents = ctx.on('session/event', (session, event) => {
     const sessionId = session.id as string

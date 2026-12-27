@@ -22,7 +22,7 @@ import { claudeBrandedName, claudeModelRow, claudeModelsOf, claudeProviderName, 
 import { formatReviewComments, type ReviewComment } from './review-comments.ts'
 import { summarizeSessionTitle, type SessionTitleRequest } from './session-title.ts'
 import { answerTimelineReport, type TimelineReportRequest } from './timeline-report.ts'
-import { isAutoResumeMessage, isNoticeMessage, noticeText, turnInputs } from './prompt-sources.ts'
+import { isAutoResumeMessage, isNoticeMessage, isPeerTurnMessage, noticeText, turnInputs } from './prompt-sources.ts'
 import { tokenUsage } from './token-usage.ts'
 import { SUPERVISOR_TURN_LABELS } from './turn-labels.ts'
 import { RuntimeContextForwarder, isSlashCommand } from './runtime-context.ts'
@@ -174,6 +174,7 @@ export function livePieces(text: string): string[] {
 function staleTurnLabel(inputs: GenerateOptions['messages'], at: number): boolean {
   const message = inputs[at]!
   if (at === inputs.length - 1 || message.role !== 'user') return false
+  if (isPeerTurnMessage(message)) return true
   const text = message.content
     .map(block => (block.type === 'text' ? block.text : ''))
     .join('')

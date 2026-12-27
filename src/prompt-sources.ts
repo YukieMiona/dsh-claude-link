@@ -15,6 +15,14 @@ export const AUTO_RESUME_SOURCE = 'session-auto-resume'
  *  the owner. */
 export const CLAUDE_TURN_SOURCE = 'claude-turn'
 
+/** The label of a turn that Claude Code started to answer another Claude
+ *  session. The Host draws `agent-message` as a received message. `openedBy`
+ *  tells it from the notice of the same kind that Claude must read: Claude has
+ *  this message already. */
+export function peerTurnSource(sender: string) {
+  return { kind: 'agent-message', form: 'relay', senderSessionId: sender, openedBy: CLAUDE_TURN_SOURCE } as const
+}
+
 /** A message a script asked this plugin to send (`automatic` of the
  *  scheduled-send route). */
 export const CLAUDE_NOTICE_SOURCE = 'claude-notice'
@@ -34,6 +42,12 @@ const NOTICE_SOURCES = new Set(['subagent-settled', 'agent-message', AUTO_RESUME
 
 interface SourcedMessage { readonly role: string; readonly source?: { readonly kind?: unknown } | undefined }
 
+/** Whether this message is the label of a turn that answers another Claude session. */
+export function isPeerTurnMessage(message: SourcedMessage): boolean {
+  return message.role === 'user' && kindOf(message) === 'agent-message'
+    && (message.source as { openedBy?: unknown }).openedBy === CLAUDE_TURN_SOURCE
+}
+
 const kindOf = (message: SourcedMessage): string => String(message.source?.kind)
 
 /** Whether Claude reads this message as input. */
@@ -48,7 +62,7 @@ export function isAutoResumeMessage(message: SourcedMessage): boolean {
 
 /** Whether this message is a DSH notice: Claude must not take it as the owner's words. */
 export function isNoticeMessage(message: SourcedMessage): boolean {
-  return message.role === 'user' && NOTICE_SOURCES.has(kindOf(message))
+  return message.role === 'user' && NOTICE_SOURCES.has(kindOf(message)) && !isPeerTurnMessage(message)
 }
 
 /** A notice's text as Claude reads it: marked with its source, so Claude

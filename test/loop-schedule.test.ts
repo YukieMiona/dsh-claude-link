@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { SavedLoop } from '../src/loop-store.ts'
-import { rm } from 'node:fs/promises'
+import { appendFile, mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CanUseTool, Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { AsyncQueue } from '../src/async-queue.ts'
+import { PeerMessages } from '../src/peer-messages.ts'
 import { ClaudeSidecarRepository } from '../src/sidecar.ts'
 import { CLAUDE_METADATA_TIMEOUT_MS, ClaudeSupervisor, SCHEDULED_TURN_ALREADY_SHOWN, type ClaudeQueryFactory } from '../src/supervisor.ts'
 import {
@@ -45,7 +46,7 @@ interface Followup { id: string; text: string }
 
 const roots: string[] = []
 
-function harness(idleTimeoutMs = 60_000, saves: Array<[string, SavedLoop | undefined]> = [], limitResetAt?: () => Promise<number | undefined>) {
+function harness(idleTimeoutMs = 60_000, saves: Array<[string, SavedLoop | undefined]> = [], limitResetAt?: () => Promise<number | undefined>, peerMessages?: PeerMessages) {
   const queries: FakeQuery[] = []
   const create: ClaudeQueryFactory = ({ prompt, options }) => {
     const fake = new FakeQuery(prompt as AsyncIterable<SDKUserMessage>, options)
@@ -78,6 +79,7 @@ function harness(idleTimeoutMs = 60_000, saves: Array<[string, SavedLoop | undef
       followups.push({ id: message.id, text: message.content[0]!.text })
     }),
   } as unknown as Agent
+  const peer = { session: { snapshotEvents: () => [{ type: 'session/title', data: { title: 'Reviews' } }] } } as unknown as Agent
   const root = join(tmpdir(), `dsh-claude-loop-${randomUUID()}`)
   roots.push(root)
   const warnings: string[] = []
@@ -89,14 +91,16 @@ function harness(idleTimeoutMs = 60_000, saves: Array<[string, SavedLoop | undef
     config: { locateExecutable: async () => '/local/claude', idleTimeoutMs, maxProcesses: 4, defaultModel: 'default', renderMode: 'plugin' },
     queryFactory: create,
     sidecar: new ClaudeSidecarRepository({ root }),
-    resolveAgent: id => (id === 'loop-session' ? agent : undefined),
+    resolveAgent: id => (id === 'loop-session' ? agent : id === 'peer-session' ? peer : undefined),
     saveLoop: (sessionId, loop) => { saves.push([sessionId, loop]) },
     ...(limitResetAt === undefined ? {} : { limitResetAt }),
+    ...(peerMessages === undefined ? {} : { peerMessages }),
     logger: { warn: message => { warnings.push(message) } },
   })
   /** What DSH does with a follow-up: open a turn for that very message. */
   const answer = (followup: Followup, model = 'default') => supervisor.runTurn({ agent, prompt: followup.text, messageId: followup.id, model })
-  return { supervisor, queries, agent, followups, sources, warnings, approvals, answer, events, state }
+  const activities = async () => (await new ClaudeSidecarRepository({ root }).read('loop-session')).activities
+  return { supervisor, queries, activities, agent, followups, sources, warnings, approvals, answer, events, state }
 }
 
 const init = () => ({ type: 'system', subtype: 'init', session_id: 'claude-1', claude_code_version: '2.1.318', cwd: '/workspace' }) as SDKMessage
@@ -1031,6 +1035,89 @@ describe('Claude Code /loop under the supervisor', () => {
     query.push(result('Checked; again in 10 minutes.'))
     await vi.advanceTimersByTimeAsync(300_000)
     expect(h.supervisor.snapshots()).toHaveLength(1)
+    await h.supervisor.dispose()
+  })
+})
+
+describe('messages from other Claude sessions', () => {
+  const messageStart = () => ({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: {} } }) as unknown as SDKMessage
+  const line = (body: string, form: 'user' | 'attachment') => {
+    const origin = { kind: 'peer', from: 'uds:/tmp/1.sock', name: 'peer-session', body }
+    const timestamp = new Date(Date.now() + 1_000).toISOString()
+    return `${JSON.stringify(form === 'user' ? { type: 'user', timestamp, origin } : { type: 'attachment', timestamp, attachment: { type: 'queued_command', origin } })}\n`
+  }
+
+  async function idleSession() {
+    const config = join(tmpdir(), `dsh-claude-peer-${randomUUID()}`)
+    roots.push(config)
+    await mkdir(join(config, 'projects', '-workspace'), { recursive: true })
+    const transcript = join(config, 'projects', '-workspace', 'claude-1.jsonl')
+    await appendFile(transcript, line('an old message', 'user'))
+    const h = harness(60_000, [], undefined, new PeerMessages(config))
+    const first = await h.supervisor.runTurn({ agent: h.agent, prompt: 'hello', model: 'default' })
+    const query = h.queries[0]!
+    query.push(init())
+    query.push(result('hi', { user_message_uuid: query.sent[0]?.uuid }))
+    await drain(first)
+    return { h, query, transcript }
+  }
+
+  it('opens the turn with the message, under the title of the session that sent it', async () => {
+    const { h, query, transcript } = await idleSession()
+    query.push({ type: 'command_lifecycle', command_uuid: 'peer-1', state: 'started', session_id: 'claude-1' } as unknown as SDKMessage)
+    // The CLI writes the message after its prompt hooks.
+    await new Promise(resolve => { setTimeout(resolve, 250) })
+    expect(h.followups).toEqual([])
+    await appendFile(transcript, line('The build is green.', 'user'))
+    await vi.waitFor(() => { expect(h.followups).toHaveLength(1) })
+    expect(h.followups[0]!.text).toBe('Reviews:\nThe build is green.')
+    expect(h.sources).toEqual([{ kind: 'agent-message', form: 'relay', senderSessionId: 'peer-session', openedBy: 'claude-turn' }])
+
+    const stream = await h.answer(h.followups[0]!)
+    query.push(init())
+    query.push(messageStart())
+    query.push(assistant('received'))
+    query.push(result('received', { origin: { kind: 'peer' } }))
+    await drain(stream)
+    // Shown once, and not sent to Claude again.
+    expect((await h.activities()).filter(activity => activity.kind === 'steering')).toEqual([])
+    expect(query.sentText).toEqual(['hello'])
+    await h.supervisor.dispose()
+  })
+
+  it('draws a message that reaches a running turn as a row of that turn', async () => {
+    const { h, query, transcript } = await idleSession()
+    const stream = await h.supervisor.runTurn({ agent: h.agent, prompt: 'go on', model: 'default' })
+    await vi.waitFor(() => { expect(query.sent).toHaveLength(2) })
+    query.push(init())
+    query.push(messageStart())
+    await appendFile(transcript, line('Use port 8.', 'attachment'))
+    query.push(messageStart())
+    query.push(messageStart())
+    query.push(assistant('done'))
+    query.push(result('done', { user_message_uuid: query.sent[1]?.uuid }))
+    await drain(stream)
+    expect((await h.activities()).filter(activity => activity.kind === 'steering').map(activity => [activity.title, activity.summary])).toEqual([
+      ['Message from another Claude session', 'Reviews:\nUse port 8.'],
+    ])
+    await h.supervisor.dispose()
+  })
+
+  it('leaves the message to a turn of the owner that takes the wait over', async () => {
+    const { h, query, transcript } = await idleSession()
+    query.push({ type: 'command_lifecycle', command_uuid: 'peer-1', state: 'started', session_id: 'claude-1' } as unknown as SDKMessage)
+    await new Promise(resolve => { setTimeout(resolve, 150) })
+    const stream = await h.supervisor.runTurn({ agent: h.agent, prompt: 'mine', model: 'default' })
+    await appendFile(transcript, line('Late.', 'user'))
+    query.push(messageStart())
+    query.push(assistant('for the peer'))
+    query.push(result('for the peer', { origin: { kind: 'peer' } }))
+    await vi.waitFor(() => { expect(query.sent).toHaveLength(2) })
+    query.push(assistant('for the owner'))
+    query.push(result('for the owner', { user_message_uuid: query.sent[1]?.uuid }))
+    await drain(stream)
+    expect(h.followups).toEqual([])
+    expect((await h.activities()).filter(activity => activity.kind === 'steering').map(activity => activity.summary)).toEqual(['Reviews:\nLate.'])
     await h.supervisor.dispose()
   })
 })

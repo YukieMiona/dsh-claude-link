@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { QUEUE_DELETE_RECORD_TYPE } from './constants.ts'
-import { isAutoResumeMessage } from './prompt-sources.ts'
+import { isAutoResumeMessage, isPeerTurnMessage } from './prompt-sources.ts'
 import { SUPERVISOR_TURN_LABELS } from './turn-labels.ts'
 
 /** DSH ends its process this long after the stop signal
@@ -91,7 +91,7 @@ export function messagesLostAtStop(events: readonly SessionEvent[]): UserMessage
  *  cut short: the Host's auto-resume, or this plugin's label of a turn that
  *  Claude runs already. */
 function continuesEarlierWork(message: UserMessage): boolean {
-  if (isAutoResumeMessage(message)) return true
+  if (isAutoResumeMessage(message) || isPeerTurnMessage(message)) return true
   const block = message.content[0]
   return block?.type === 'text' && SUPERVISOR_TURN_LABELS.has(block.text)
 }

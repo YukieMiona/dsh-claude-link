@@ -622,6 +622,13 @@ export function stepIsOpen(events: readonly SessionEvent[], cursor: { readonly t
   return false
 }
 
+/** The title of a DSH session: the newest `session/title` of its log. */
+export function sessionTitle(events: readonly SessionEvent[]): string | undefined {
+  const event = events.findLast(item => (item.type as string) === 'session/title')
+  const title = (event?.data as { title?: unknown } | undefined)?.title
+  return typeof title === 'string' && title !== '' ? title : undefined
+}
+
 /** The newest turn the Host started (its `turn/start` event), or undefined.
  *  It leads the turn's first `step/start` by the time the step takes to begin. */
 export function latestTurnStarted(events: readonly SessionEvent[]): number | undefined {

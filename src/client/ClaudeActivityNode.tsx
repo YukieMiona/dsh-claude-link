@@ -10,7 +10,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ClaudeActivityEvent, ClaudeUsage } from '../events.ts'
-import { PLAN_FEEDBACK_TITLE } from '../constants.ts'
+import { PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE } from '../constants.ts'
 import type { ClaudeActivityChatData, ClaudeCompaction, ClaudeSubcall, ClaudeTranscriptTool, ClaudeWorkflowView } from './conversation-sidecar.ts'
 import { workflowGlyph, type ClaudeWorkflowAgent } from '../events.ts'
 import { anchoredCalls, anchoredRows, itemsForCall, itemsForRow, transcriptItemsForStep, withoutAnchored } from './conversation-sidecar.ts'
@@ -215,6 +215,11 @@ export function activitySummary(activity: ClaudeActivityEvent, running: boolean,
   return running ? t('running') : state === 'error' ? t('failed') : t('done')
 }
 
+function steeringTitle(title: string | undefined): 'peerMessage' | 'planFeedbackMessage' | 'steeredMessage' {
+  if (title === PEER_MESSAGE_TITLE) return 'peerMessage'
+  return title === PLAN_FEEDBACK_TITLE ? 'planFeedbackMessage' : 'steeredMessage'
+}
+
 function ActivityRow({ row, t }: { row: ClaudeActivityChatData; t: Translate }) {
   const { activity, running, subcalls } = row
   const [open, setOpen] = useState(false)
@@ -235,7 +240,7 @@ function ActivityRow({ row, t }: { row: ClaudeActivityChatData; t: Translate }) 
       titleClassName="dsh-claude-flow-title"
       chevronClassName="dsh-claude-flow-chevron"
       icon={icon}
-      title={activity.kind === 'thinking' ? t('thinking') : activity.kind === 'steering' ? t(activity.title === PLAN_FEEDBACK_TITLE ? 'planFeedbackMessage' : 'steeredMessage') : title(activity)}
+      title={activity.kind === 'thinking' ? t('thinking') : activity.kind === 'steering' ? t(steeringTitle(activity.title)) : title(activity)}
       open={open}
       expandable={expandable}
       expandOnRowClick
