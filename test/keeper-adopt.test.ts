@@ -442,7 +442,7 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
 
   it('gives a message back that was steered before the prompt of the turn reached Claude', async () => {
     const root = fixtureRoot()
-    const first = harness(root)
+    const first = harness(root, false, { unloadAtOnce: true })
     const firstHost = new HostProcess([], { agent: first.agent }).open()
     const noFiles = { imageLimits: { maxImagesPerMessage: 4 }, readImage: vi.fn(), fileHostPath: vi.fn() } as never
     mountClaudeSteering(firstHost.ctx, first.supervisor, noFiles, () => false, message => { throw new Error(message) })
@@ -1181,6 +1181,7 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     const { promptUuid, log, Q, A, DEPLOY } = await keptDeployX(root, false)
     let ready = (): void => {}
     const second = harness(root, false, {
+      unloadAtOnce: true,
       events: log.events,
       onQuery: query => {
         if (moment === 'prepared') return
