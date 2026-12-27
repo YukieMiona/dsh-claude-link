@@ -87,7 +87,8 @@ afterEach(async () => {
         }
       }
     }
-    rmSync(root, { recursive: true, force: true })
+    // A keeper that is ending can still write its exit record while this deletes.
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
