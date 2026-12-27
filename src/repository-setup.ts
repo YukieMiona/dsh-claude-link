@@ -779,8 +779,8 @@ export class RepositorySetupService {
    *  count: both go away without a trace. True when Git cannot tell. */
   async #hasOwnCommits(git: string, root: string, branch: string): Promise<boolean> {
     const ref = `refs/heads/${branch}`
-    const own = await this.#run(git, ['rev-list', '--max-count=1', ref, '--not', `--exclude=${branch}`, '--branches', '--tags', '--remotes'], root)
-    return own.exitCode !== 0 || own.lossy || own.stdout.trim().length > 0
+    const own = await this.#run(git, ['rev-list', '--max-count=1', ref, '--not', `--exclude=${branch}`, '--branches', '--tags', '--remotes'], root).catch(() => undefined)
+    return own === undefined || own.exitCode !== 0 || own.lossy || own.stdout.trim().length > 0
   }
 
   async #repositoryRoot(git: string, cwd: string): Promise<string> {
