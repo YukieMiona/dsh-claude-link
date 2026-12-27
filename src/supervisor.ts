@@ -3418,11 +3418,12 @@ export class ClaudeSupervisor {
         const chainUuid = chainEntryUuid(sdkMessage as SDKMessage)
         if (chainUuid !== undefined) entry.lastChainUuid = chainUuid
         for (const message of normalizeSdkMessage(sdkMessage as SDKMessage)) {
-          await this.#handleMessage(entry, message)
           // Native steps: a step's calls are all answered and the Host is
           // moving to the next step; nothing may be written until it opens.
-          const gate = entry.active?.steps?.gate()
-          if (gate !== undefined) await gate
+          // The Host itself can end the step while this waits for a message.
+          await entry.active?.steps?.gate()
+          await this.#handleMessage(entry, message)
+          await entry.active?.steps?.gate()
         }
         // A keeper drops a line only now: a Host that unloads mid-message
         // leaves it for the next Host to replay.

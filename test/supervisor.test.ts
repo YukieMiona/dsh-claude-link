@@ -6283,6 +6283,23 @@ describe('Claude native steps: Host log', () => {
     expect(rows.find(row => row.type === 'tool/result')?.data.message).toMatchObject({ isError: true })
   })
 
+  it.runIf(existsSync(HOST_ENTRY))('keeps a call that comes right after a refusal for the row of the next step', async () => {
+    const turn = await start()
+    turn.query.push(call('msg-1', 'command', 'Bash', { command: 'ls' }))
+    turn.query.push(call('msg-1', 'lookup', 'mcp__docs__lookup'))
+    turn.query.push({ type: 'stream_event', event: { type: 'message_delta', delta: {}, usage: { output_tokens: 3 } } } as unknown as SDKMessage)
+    await turn.runStep(1, undefined, 'command')
+    // The pump reads this one before the Host starts the next step.
+    turn.query.push(call('msg-2', 'next', 'mcp__docs__lookup'))
+    await vi.waitFor(() => { expect(turn.query.queued(() => true)).toBe(false) })
+    turn.startStep(2)
+    turn.query.push(answer('next', 'found'))
+    await turn.finish(2)
+    const rows = turn.rows()
+    await expect(load(rows)).resolves.toBeUndefined()
+    expect(placed(rows, 'tool/call')).toEqual([[1, 'lookup'], [1, 'command'], [2, 'next']])
+  })
+
   // Claude Code runs a tool while the response still streams: the result of
   // tool-1 comes before two more calls of the same response.
   it.runIf(existsSync(HOST_ENTRY))('writes a log that the installed Host loads when a result comes between the calls of a response', async () => {
