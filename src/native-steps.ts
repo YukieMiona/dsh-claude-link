@@ -340,12 +340,11 @@ export class NativeSteps {
     gate?.open()
   }
 
-  /** The turn is ending: every waiting proxy gets `summary` as a failure,
-   *  and the gate opens. */
+  /** Keep answers held for other calls. Fail only the proxies with no answer. */
   settle(summary: string): void {
     if (this.#settled !== undefined) return
     this.#settled = summary
-    for (const entry of this.#waiters.values()) entry.resolve({ text: summary, isError: true })
+    for (const group of this.#groups) this.#answer(group, { text: summary, isError: true })
     this.#groups.length = 0
     this.#openGate()
   }

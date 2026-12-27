@@ -132,6 +132,22 @@ describe('native steps: grouping', () => {
     await expect(native.wait('t2')).resolves.toEqual({ text: 'stopped', isError: true })
   })
 
+  it.each([false, true])('keeps the last result held for a row when the process ends (error: %s)', async isError => {
+    const native = new NativeSteps(new Set(['Bash']), () => undefined)
+    for (const id of ['first', 'last', 'missing']) native.call(id, 'Bash', {}, 'msg-1')
+    native.call('row', 'mcp__docs__lookup', {}, 'msg-1')
+    native.endMessage()
+    const first = native.wait('first')
+    const last = native.wait('last')
+    native.result('first', 'listed', false)
+    native.result('last', 'output', isError)
+    native.settle('process ended')
+    await expect(first).resolves.toEqual({ text: 'listed', isError: false })
+    await expect(last).resolves.toEqual({ text: 'output', isError })
+    await expect(native.wait('missing')).resolves.toEqual({ text: 'process ended', isError: true })
+    expect(native.gate()).toBeUndefined()
+  })
+
   it('answers the proxies only when every root call of the response has its result', async () => {
     const native = new NativeSteps(new Set(['Bash']), () => undefined)
     native.call('t1', 'Bash', {}, 'msg-1')
