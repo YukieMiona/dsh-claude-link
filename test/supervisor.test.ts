@@ -170,6 +170,7 @@ function supervisor(
   renderMode: ClaudeRenderMode = 'plugin',
   warnings?: string[],
   userQuestions: ConstructorParameters<typeof ClaudeSupervisor>[0]['userQuestions'] = { ask: async () => ({ answers: [] }) },
+  approval: ConstructorParameters<typeof ClaudeSupervisor>[0]['approval'] = { request: async () => 'rejected' },
 ) {
   const root = join(tmpdir(), `dsh-claude-supervisor-${randomUUID()}`)
   sidecarRoots.push(root)
@@ -183,7 +184,7 @@ function supervisor(
   }
   const runtime = new ClaudeSupervisor({
     runtime: { spawn: () => { throw new Error('fake query must not spawn') } },
-    approval: { request: async () => 'rejected' },
+    approval,
     userQuestions,
     config,
     queryFactory: create,
@@ -4558,6 +4559,25 @@ describe('Claude native renderer mirroring', () => {
   const rowsOf = (events: readonly unknown[]) => (events as Row[]).filter(event =>
     event.type === 'tool/call' || event.type === 'tool/result'
     || (event.type === 'assistant/message' && (event.data.message as { content: { type: string }[] }).content[0]?.type === 'tool-call'))
+
+  it('draws the notes on a plan, which the Host never gets', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    // The dialog stays open; the notes come from the plan panel.
+    const runtime = supervisor(transport.create, 4, 60_000, undefined, 'native', undefined, undefined, { request: () => new Promise(() => undefined) })
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'plan it' })
+    const query = transport.queries[0]!
+    query.push(init())
+    const decision = query.options.canUseTool!('ExitPlanMode', { plan: '# Plan' }, { signal: new AbortController().signal, toolUseID: 'plan-1', requestId: 'request-1' })
+    await vi.waitFor(() => { expect(runtime.planFeedback.submit('plan-1', [{ text: 'add a rollback step' }])).toBe(true) })
+    await decision
+    query.push(result('done'))
+    await collect(output)
+    // The page leaves out a record that is marked for the Host's renderer.
+    expect((await projection(runtime)).activities.filter(activity => activity.kind === 'steering').map(activity => [activity.summary, activity.renderer]))
+      .toEqual([['add a rollback step', undefined]])
+    await runtime.dispose()
+  })
 
   it('writes each root tool call as an announced Host tool row with its result', async () => {
     const transport = factory()
