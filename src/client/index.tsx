@@ -21,7 +21,7 @@ import { ClaudeActivityNode, ClaudeCallNode, ClaudeProseNode, type ClaudeActivit
 import { ClaudeRecapNode } from './ClaudeRecapNode.tsx'
 import { watchAwayRecap } from './away-recap.ts'
 import { backgroundToolCall } from './background-task-api.ts'
-import { absolutePath, cachedExists, fileExists, sessionFileAddress, type FileMentionSource, type FileStat } from './file-mentions.ts'
+import { fileExists, sessionFileAddress, sessionFiles, type FileMentionSource, type FileStat } from './file-mentions.ts'
 import { ClaudeCodeSettings, startClientSettings, type ClaudeCodeSettingsInjected, type PluginConfigForm } from './ClaudeCodeSettings.tsx'
 import { ClaudeQuotaAlert, type ClaudeQuotaAlertInjected } from './ClaudeQuotaAlert.tsx'
 import { hostCallSignal } from './plugin-transport.ts'
@@ -322,19 +322,15 @@ export function apply(ctx: Context): void {
     if (workspaceFiles === undefined) return undefined
     let source = fileSources.get(sessionId)
     if (source === undefined) {
-      const absolute = (path: string): string | undefined => absolutePath(path, directoryOf(sessionId))
-      const exists = cachedExists(file => fileExists((id, target) => workspaceFiles.stat(id, target), sessionId, file))
-      source = {
-        exists: path => {
-          const file = absolute(path)
-          return file === undefined ? Promise.resolve(false) : exists(file)
-        },
-        open: (path, line) => ctx.sidebarRight.openResourceIn(
+      source = sessionFiles(
+        () => directoryOf(sessionId),
+        file => fileExists((id, target) => workspaceFiles.stat(id, target), sessionId, file),
+        (file, line) => ctx.sidebarRight.openResourceIn(
           sessionId as SessionId,
-          sessionFileAddress(sessionId, absolute(path) ?? path),
+          sessionFileAddress(sessionId, file),
           line === undefined ? undefined : { params: { line } as never },
         ),
-      }
+      )
       fileSources.set(sessionId, source)
     }
     return source
