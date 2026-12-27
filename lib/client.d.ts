@@ -21,6 +21,8 @@ declare const en: {
   readonly steeredMessage: "Your steered message";
   readonly planFeedbackMessage: "Your changes to the plan";
   readonly peerMessage: "Message from another session";
+  readonly sentMessage: "Sent a message";
+  readonly sentMessageFailed: "Message not sent";
   readonly toolError: "Error";
   readonly markdownCopy: "Copy";
   readonly markdownCopied: "Copied";
