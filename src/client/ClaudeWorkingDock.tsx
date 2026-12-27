@@ -15,51 +15,47 @@ export interface ClaudeWorkingDockProps extends ClaudeWorkingDockInjected {
   useSessions: SnapshotSelectorHook<{ readonly byId: Readonly<Record<string, { readonly running?: boolean } | undefined>> }>
 }
 
-/** The Host's chat root marks itself while it follows the newest output
- *  (ChatView, `data-chat-following-tail`, present or absent). */
-const CHAT_ROOT = '[data-conversation-overscroll]'
+/** The Host marks its chat root while it follows the newest output (ChatView).
+ *  The other mark says that the chat is on the page: on the chat root itself,
+ *  or from DSH 0.4.0-alpha.2 on the scrollport around it. */
 const FOLLOWING = 'data-chat-following-tail'
+const CHAT = '[data-conversation-overscroll]'
 
-/** The chat root of the conversation this dock sits in. The search stays
- *  inside the dock's own conversation, so a split view never answers with
- *  the other pane's chat. */
-function chatRootNear(node: Element | null): Element | null {
-  return node?.closest('[data-conversation-content]')?.querySelector(CHAT_ROOT) ?? null
+/** Whether the chat of this conversation follows its newest output. The search
+ *  stays inside one conversation, so a split view never answers with the other
+ *  pane's chat. A conversation that shows no chat counts as following. */
+function followsTail(conversation: Element): boolean {
+  const chat = conversation.closest(CHAT) ?? conversation.querySelector(CHAT)
+  return chat === null || conversation.querySelector(`[${FOLLOWING}]`) !== null
 }
 
-/** Whether the owner reads the newest output. One attribute observer on the
- *  chat root, no scroll listener and no per-frame work. Unknown counts as
- *  following, so the line never shows beside the Host's own. */
+/** Whether the owner reads the newest output. One observer for one attribute,
+ *  no scroll listener and no per-frame work. Unknown counts as following, so
+ *  the line never shows beside the Host's own. */
 function useFollowingTail(anchor: React.RefObject<HTMLElement | null>, active: boolean): boolean {
   const [following, setFollowing] = useState(true)
   useEffect(() => {
     if (!active) return
-    let root: Element | null = null
-    let observer: MutationObserver | undefined
+    let conversation: Element | null = null
+    const read = (): void => { setFollowing(conversation === null || followsTail(conversation)) }
+    const observer = new MutationObserver(read)
     const attach = (): void => {
-      // The chat root goes when the owner opens another view tab and a new
-      // one comes back with the chat, so a root that left the page is found
-      // again; until then nothing is shown beside the Host's own row.
-      if (root?.isConnected === true) return
-      observer?.disconnect()
-      observer = undefined
-      root = chatRootNear(anchor.current)
-      if (root === null) {
-        setFollowing(true)
-        return
+      const current = anchor.current?.closest('[data-conversation-content]') ?? null
+      if (current !== conversation) {
+        observer.disconnect()
+        conversation = current
+        if (current !== null) observer.observe(current, { attributes: true, attributeFilter: [FOLLOWING], subtree: true })
       }
-      const watched = root
-      const read = (): void => { setFollowing(watched.hasAttribute(FOLLOWING)) }
+      // The chat goes when the owner opens another view tab and comes back
+      // later, which changes no attribute.
       read()
-      observer = new MutationObserver(read)
-      observer.observe(watched, { attributes: true, attributeFilter: [FOLLOWING] })
     }
     attach()
-    // One cheap check a second while the turn runs: closest() and one query.
+    // One cheap check a second while the turn runs.
     const check = setInterval(attach, 1000)
     return () => {
       clearInterval(check)
-      observer?.disconnect()
+      observer.disconnect()
     }
   }, [anchor, active])
   return following

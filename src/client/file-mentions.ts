@@ -56,6 +56,28 @@ export function sessionFileAddress(sessionId: string, path: string): string {
   return `dsh-resource://file/session/${encode(sessionId)}/${normalized.split('/').map(encode).join('/')}`
 }
 
+/** The Host's `workspaceFiles.stat`: DSH 0.4.0-alpha.2 takes a location, an
+ *  earlier Host a path. */
+export type FileStat = (sessionId: string, file: string | { path: string }) => Promise<{ ok: boolean }>
+
+/** Whether the Session's Host has a regular file at this absolute path. The
+ *  form that the Host does not know fails on the page, without a request. */
+export async function fileExists(stat: FileStat, sessionId: string, path: string): Promise<boolean> {
+  try {
+    return (await stat(sessionId, { path })).ok
+  } catch {
+    return (await stat(sessionId, path)).ok
+  }
+}
+
+/** A path from prose as an absolute path; relative ones start at the
+ *  Session's directory. Undefined while that directory is unknown. */
+export function absolutePath(path: string, directory: string | undefined): string | undefined {
+  if (/^(?:[/\\]|[A-Za-z]:[/\\])/u.test(path)) return path
+  if (directory === undefined) return undefined
+  return `${directory.replace(/[/\\]+$/u, '')}/${path.replace(/^(?:\.[/\\])+/u, '')}`
+}
+
 /** One Session's existence answers, shared by every message in it.
  *  ponytail: answers never expire, so a token checked before its file existed
  *  stays inert until reload; Claude names files after writing them. */

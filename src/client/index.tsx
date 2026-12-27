@@ -21,7 +21,7 @@ import { ClaudeActivityNode, ClaudeCallNode, ClaudeProseNode, type ClaudeActivit
 import { ClaudeRecapNode } from './ClaudeRecapNode.tsx'
 import { watchAwayRecap } from './away-recap.ts'
 import { backgroundToolCall } from './background-task-api.ts'
-import { cachedExists, sessionFileAddress, type FileMentionSource } from './file-mentions.ts'
+import { absolutePath, cachedExists, fileExists, sessionFileAddress, type FileMentionSource, type FileStat } from './file-mentions.ts'
 import { ClaudeCodeSettings, startClientSettings, type ClaudeCodeSettingsInjected, type PluginConfigForm } from './ClaudeCodeSettings.tsx'
 import { ClaudeQuotaAlert, type ClaudeQuotaAlertInjected } from './ClaudeQuotaAlert.tsx'
 import { hostCallSignal } from './plugin-transport.ts'
@@ -116,7 +116,7 @@ interface RemoteFace {
       Promise<{ ok: true; value: { records: readonly unknown[] } } | { ok: false }>
   }
   /** Host `dsh-api-workspace-files`; absent when the bundle leaves it out. */
-  workspaceFiles?: { stat(sessionId: string, path: string, signal?: AbortSignal): Promise<{ ok: boolean }> }
+  workspaceFiles?: { stat: FileStat }
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -315,11 +315,18 @@ export function apply(ctx: Context): void {
     if (workspaceFiles === undefined) return undefined
     let source = fileSources.get(sessionId)
     if (source === undefined) {
+      const absolute = (path: string): string | undefined => absolutePath(path, sessions === undefined
+        ? undefined
+        : listedDirectory(sessions.list.getSnapshot() as unknown as DirectoryListState, sessionId))
+      const exists = cachedExists(file => fileExists((id, target) => workspaceFiles.stat(id, target), sessionId, file))
       source = {
-        exists: cachedExists(async path => (await workspaceFiles.stat(sessionId, path)).ok),
+        exists: path => {
+          const file = absolute(path)
+          return file === undefined ? Promise.resolve(false) : exists(file)
+        },
         open: (path, line) => ctx.sidebarRight.openResourceIn(
           sessionId as SessionId,
-          sessionFileAddress(sessionId, path),
+          sessionFileAddress(sessionId, absolute(path) ?? path),
           line === undefined ? undefined : { params: { line } as never },
         ),
       }

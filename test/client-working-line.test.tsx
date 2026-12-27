@@ -162,6 +162,24 @@ describe('working line above the composer', () => {
     expect(line.style.display).toBe('none')
   })
 
+  it('reads the chat of a Host that marks the scrollport around it', async () => {
+    vi.useFakeTimers({ now: 61_000, toFake: ['Date', 'setInterval', 'clearInterval'] })
+    const { chat, seat } = mount(projection([started(1, 1_000)]), true, true)
+    const line = seat.querySelector<HTMLElement>('[data-claude-working-dock]')!
+    // DSH 0.4.0-alpha.2: the chat root keeps only the mark for the tail.
+    const scrollport = document.createElement('div')
+    scrollport.setAttribute('data-conversation-overscroll', 'none')
+    chat.removeAttribute('data-conversation-overscroll')
+    host!.prepend(scrollport)
+    scrollport.append(chat)
+    await act(async () => { vi.advanceTimersByTime(1_000); await Promise.resolve() })
+    expect(line.style.display).toBe('none')
+    await act(async () => { chat.removeAttribute('data-chat-following-tail'); await Promise.resolve() })
+    expect(line.style.display).toBe('flex')
+    await act(async () => { chat.setAttribute('data-chat-following-tail', ''); await Promise.resolve() })
+    expect(line.style.display).toBe('none')
+  })
+
   it('ignores the chat of another pane and finds its own once it mounts', async () => {
     vi.useFakeTimers({ now: 61_000, toFake: ['Date', 'setInterval', 'clearInterval'] })
     // Another conversation beside this one, scrolled away.
