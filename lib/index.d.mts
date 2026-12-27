@@ -617,6 +617,23 @@ interface NativeRowsSupport {
   readonly reason: string;
 }
 //#endregion
+//#region src/peer-messages.d.ts
+interface PeerMessage {
+  /** The name of the sending session. A session of this plugin is named by its DSH id. */
+  readonly from: string;
+  readonly text: string;
+}
+declare class PeerMessages {
+  #private;
+  constructor(configDir?: string);
+  /** Follow a session's transcript from its present end. A second call goes on
+   *  where the last read ended, unless a new process runs the session. */
+  follow(claudeSessionId: string, newProcess?: boolean): Promise<void>;
+  /** The messages that arrived since the last read, or undefined when the
+   *  session has no transcript here. */
+  read(claudeSessionId: string): Promise<PeerMessage[] | undefined>;
+}
+//#endregion
 //#region src/native-steps.d.ts
 interface StepToolCall {
   /** Claude's tool_use id. */
@@ -890,6 +907,7 @@ declare class ClaudeSupervisor {
     /** Mirror of detached tasks into the Host's background-job list. */
     hostJobs?: ClaudeHostJobs;
     workflowTranscripts?: WorkflowTranscripts;
+    peerMessages?: PeerMessages;
     /** Resolve an agent across sessions, decoupled from single-process lifecycles. */
     resolveAgent?: (sessionId: string) => Agent | undefined;
     /** Whether the Host itself is shutting down or unloading this plugin.

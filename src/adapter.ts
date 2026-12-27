@@ -22,7 +22,7 @@ import { claudeBrandedName, claudeModelRow, claudeModelsOf, claudeProviderName, 
 import { formatReviewComments, type ReviewComment } from './review-comments.ts'
 import { summarizeSessionTitle, type SessionTitleRequest } from './session-title.ts'
 import { answerTimelineReport, type TimelineReportRequest } from './timeline-report.ts'
-import { isAutoResumeMessage, isNoticeMessage, noticeText, turnInputs } from './prompt-sources.ts'
+import { isAutoResumeMessage, isNoticeMessage, isPeerTurnMessage, noticeText, turnInputs } from './prompt-sources.ts'
 import { tokenUsage } from './token-usage.ts'
 import { SUPERVISOR_TURN_LABELS } from './turn-labels.ts'
 import { RuntimeContextForwarder, isSlashCommand } from './runtime-context.ts'
@@ -545,7 +545,9 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       // supervisor label is never input.
       const inputs = turnInputs(options.messages)
       for (const [at, message] of inputs.entries()) {
-        if (staleTurnLabel(inputs, at)) continue
+        // Claude has the message of another session already, also after a
+        // restart that forgot which turn this label was for.
+        if (isPeerTurnMessage(message) || staleTurnLabel(inputs, at)) continue
         parts.push({
           ...(typeof message.id === 'string' ? { id: message.id } : {}),
           ...(isAutoResumeMessage(message) ? { autoResume: true as const } : {}),

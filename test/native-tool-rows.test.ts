@@ -244,10 +244,10 @@ describe('native tool rows', () => {
     })
   })
 
-  it('leaves Task, Agent and Workflow to the plugin', () => {
+  it('leaves Task, Agent, Workflow and SendMessage to the plugin', () => {
     const session = recordingSession()
     const rows = new NativeToolRows(session, cursor, source)
-    for (const name of ['Task', 'Agent', 'Workflow']) {
+    for (const name of ['Task', 'Agent', 'Workflow', 'SendMessage']) {
       expect(rows.call(`toolu_${name}`, name, {})).toBe('none')
       expect(rows.draws(name)).toBe(false)
     }

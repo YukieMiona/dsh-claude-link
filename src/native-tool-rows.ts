@@ -47,8 +47,9 @@ export const HOST_TOOL_NAMES: Readonly<Record<string, string>> = Object.freeze({
 
 import { dshToolCardsOn } from './live-settings.ts'
 
-/** Task and Agent cards nest subagent calls. The Host has no Workflow card. */
-export const PLUGIN_DRAWN_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'Workflow'])
+/** Task and Agent cards nest subagent calls. The Host has no Workflow card.
+ *  The Host folds a message to another session into "tools used". */
+export const PLUGIN_DRAWN_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'Workflow', 'SendMessage'])
 
 /** Bridged DSH tools (`mcp__dsh__<name>`) whose DSH card reads the same
  *  arguments and the same result text the bridge passes through, so the

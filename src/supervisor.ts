@@ -26,10 +26,11 @@ import { AsyncQueue } from './async-queue.ts'
 import { terminalCommand } from './claude-setup.ts'
 import { signInHelp } from './setup-help.ts'
 import { isGatewayModel } from './magpie.ts'
-import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode } from './constants.ts'
+import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode } from './constants.ts'
 import {
   currentClaudeActivityCursor,
   latestTurnStarted,
+  sessionTitle,
   turnStartTime,
   redactText,
   stepIsOpen,
@@ -54,8 +55,9 @@ import { rewoundMessageIds } from './rewind.ts'
 import { ClaudeSidecarRepository, type ClaudeSidecarProjection } from './sidecar.ts'
 import { claudePermissionMode, type ClaudePermissionMode, type ClaudePermissionSelector } from './permission-mode.ts'
 import { normalizeSdkMessage, type NormalizedSdkMessage } from './sdk-messages.ts'
-import { NativeToolRows, type NativeRowsSupport, type ProseBlock } from './native-tool-rows.ts'
-import { CLAUDE_TURN_SOURCE } from './prompt-sources.ts'
+import { NATIVE_RESULT_MAX_CHARS, NativeToolRows, type NativeRowsSupport, type ProseBlock } from './native-tool-rows.ts'
+import { PeerMessages, type PeerMessage } from './peer-messages.ts'
+import { CLAUDE_TURN_SOURCE, peerTurnSource } from './prompt-sources.ts'
 import { promptUsage, tokenUsage } from './token-usage.ts'
 import { NativeSteps, type ProxyResult, type StepToolCall } from './native-steps.ts'
 import { claudeTasksDir, readClaudeTaskRecords, todosOf, type ClaudeTaskRecord } from './claude-tasks.ts'
@@ -590,7 +592,9 @@ interface SupervisorEntry {
   scheduleCalls: Map<string, { toolName: string; input: unknown }>
   /** Set while a turn the CLI's scheduler started waits for DSH to open a
    *  turn for it. `followupId` is the DSH message the supervisor asked for. */
-  adoption?: { followupId: string; label: string; attached: Promise<boolean>; attach: () => void; ownedPromptUuids?: readonly string[] }
+  adoption?: { followupId: string; attached: Promise<boolean>; attach: () => void; ownedPromptUuids?: readonly string[] }
+  /** Messages from other Claude sessions that the page does not show yet. */
+  peerMessages?: PeerMessage[]
   /** Claude runs a turn that no DSH turn draws: attaching timed out, no agent
    *  was reachable, an earlier Host left it, or it started while the DSH turn
    *  was being prepared. The process is busy until its result. */
@@ -951,6 +955,8 @@ function pluginDrawnUnderNative(activity: ClaudeActivityInput, rows: NativeToolR
   return ((activity.kind === 'tool-call' || activity.kind === 'tool-result') && !drew)
     || (activity.kind === 'permission' && activity.toolUseId !== undefined && !permissionDrawn)
     || (activity.kind === 'subagent' && activity.parentToolUseId !== undefined)
+    // The Host never gets a message that Claude Code received by itself.
+    || (activity.kind === 'steering' && activity.title === PEER_MESSAGE_TITLE)
 }
 
 /** The row a plugin-drawn activity shows as, for row records: the same rows
@@ -986,6 +992,12 @@ const SCHEDULE_TOOLS = new Set(['ScheduleWakeup', 'CronCreate', 'CronDelete'])
 /** How long the message stream waits for DSH to open a turn for a turn the
  *  CLI's scheduler started, before letting its output fall through unseen. */
 const SCHEDULED_TURN_ADOPTION_TIMEOUT_MS = 120_000
+
+/** How long a turn that Claude Code started waits for the message it answers.
+ *  The CLI writes the message only after its prompt hooks. A message that comes
+ *  later is drawn as a row in the turn. */
+const PEER_MESSAGE_WAIT_MS = 3_000
+const PEER_MESSAGE_POLL_MS = 100
 
 /** The answer of a follow-up turn whose scheduled run another turn drew. */
 export const SCHEDULED_TURN_ALREADY_SHOWN = '_This scheduled run is shown in the previous turn._'
@@ -1062,6 +1074,7 @@ export class ClaudeSupervisor {
   readonly #logger: { warn(message: string): void } | undefined
   readonly #hostJobs: ClaudeHostJobs | undefined
   readonly #workflowTranscripts: WorkflowTranscripts
+  readonly #peerMessages: PeerMessages
   readonly #resolveAgent: (sessionId: string) => Agent | undefined
   readonly #hostStopping: () => boolean
   readonly #saveLoop: ((sessionId: string, loop: SavedLoop | undefined) => void) | undefined
@@ -1111,6 +1124,7 @@ export class ClaudeSupervisor {
     /** Mirror of detached tasks into the Host's background-job list. */
     hostJobs?: ClaudeHostJobs
     workflowTranscripts?: WorkflowTranscripts
+    peerMessages?: PeerMessages
     /** Resolve an agent across sessions, decoupled from single-process lifecycles. */
     resolveAgent?: (sessionId: string) => Agent | undefined
     /** Whether the Host itself is shutting down or unloading this plugin.
@@ -1145,6 +1159,7 @@ export class ClaudeSupervisor {
     this.#logger = dependencies.logger
     this.#hostJobs = dependencies.hostJobs
     this.#workflowTranscripts = dependencies.workflowTranscripts ?? new WorkflowTranscripts()
+    this.#peerMessages = dependencies.peerMessages ?? new PeerMessages()
     this.#resolveAgent = dependencies.resolveAgent ?? (() => undefined)
     this.#hostStopping = dependencies.hostStopping ?? (() => false)
     this.#saveLoop = dependencies.saveLoop
@@ -1731,22 +1746,32 @@ export class ClaudeSupervisor {
     }
     const label = message.source === 'foreign' ? FOREIGN_TURN_LABEL : message.source === 'reattached' ? REATTACHED_TURN_LABEL : message.source === 'task-reaction' ? TASK_REACTION_LABEL : scheduledTurnLabel(wakeup, onlyCronPrompt)
     const followupId = randomUUID()
+    let taken = false
     let settle: (attached: boolean) => void = () => undefined
     const attached = new Promise<boolean>(resolve => { settle = resolve })
     const timer = setTimeout(() => { settle(false) }, this.#config.scheduledTurnAdoptionTimeoutMs ?? SCHEDULED_TURN_ADOPTION_TIMEOUT_MS)
     timer.unref?.()
-    const adoption = { followupId, label, attached, attach: () => { clearTimeout(timer); settle(true) }, ...(message.ownedPromptUuids === undefined ? {} : { ownedPromptUuids: message.ownedPromptUuids }) }
+    const adoption = { followupId, attached, attach: () => { taken = true; clearTimeout(timer); settle(true) }, ...(message.ownedPromptUuids === undefined ? {} : { ownedPromptUuids: message.ownedPromptUuids }) }
     entry.adoption = adoption
     if (message.source !== 'reattached') this.#saveRecovery(entry)
+    if (message.source === 'foreign') await this.#awaitPeerMessage(entry, attached, () => taken)
     // A user turn already being admitted for this session draws the scheduled
     // turn itself; asking for a follow-up as well would leave an empty turn
     // queued behind it.
-    const userTurnPending = this.#turnAdmissions.some(admission => (
+    const userTurnPending = taken || this.#turnAdmissions.some(admission => (
       (admission.request.agent.id as string) === entry.sessionId
       && (admission.request.messageId === undefined || !this.#issuedFollowups.has(admission.request.messageId))
     )) || this.#turnNotAdmittedYet(entry)
     if (!userTurnPending) {
-      const requested = this.#followup(entry.sessionId, label, `Claude Code ${message.source}`, 'scheduled', followupId)
+      const peers = entry.peerMessages?.splice(0) ?? []
+      const requested = this.#followup(
+        entry.sessionId,
+        peers.length === 0 ? label : peers.map(peer => this.#peerText(peer)).join('\n\n'),
+        `Claude Code ${message.source}`,
+        'scheduled',
+        followupId,
+        peers.length === 0 ? undefined : peerTurnSource(peers[0]!.from),
+      )
       if (requested === undefined) {
         clearTimeout(timer)
         settle(false)
@@ -1830,7 +1855,7 @@ export class ClaudeSupervisor {
 
   /** Ask the session's agent for a follow-up turn. Returns the DSH message id
    *  it was asked with, which `runTurn` later recognises. */
-  #followup(sessionId: string, text: string, reason: string, kind: 'scheduled' | 'resume', id: string = randomUUID()): string | undefined {
+  #followup(sessionId: string, text: string, reason: string, kind: 'scheduled' | 'resume', id: string = randomUUID(), source: object = { kind: CLAUDE_TURN_SOURCE }): string | undefined {
     const agent = this.#resolveAgent(sessionId) ?? this.#entries.get(sessionId)?.ownerAgent
     if (agent === undefined) {
       this.#logger?.warn(`dsh-claude: cannot open a turn for ${sessionId} (${reason}): agent unavailable`)
@@ -1841,7 +1866,7 @@ export class ClaudeSupervisor {
       agent.followup({
         id: id as any,
         role: 'user' as const,
-        source: { kind: CLAUDE_TURN_SOURCE } as never,
+        source: source as never,
         content: [{ type: 'text' as const, text }],
       })
       return id
@@ -1850,6 +1875,53 @@ export class ClaudeSupervisor {
       this.#logger?.warn(`dsh-claude: cannot open a turn for ${sessionId} (${reason}): ${error instanceof Error ? error.message : String(error)}`)
       return undefined
     }
+  }
+
+  /** Collect the messages that other Claude sessions sent since the last read.
+   *  Returns whether the session has a transcript to read. */
+  async #readPeerMessages(entry: SupervisorEntry): Promise<boolean> {
+    const conversation = entry.claudeSessionId
+    if (conversation === undefined) return false
+    await this.#peerMessages.follow(conversation)
+    const messages = await this.#peerMessages.read(conversation)
+    if (messages !== undefined && messages.length > 0) (entry.peerMessages ??= []).push(...messages)
+    return messages !== undefined
+  }
+
+  /** Wait for the message that made Claude Code start a turn, until it is
+   *  there, a DSH turn takes the turn over, or the time is up. */
+  async #awaitPeerMessage(entry: SupervisorEntry, attached: Promise<unknown>, taken: () => boolean): Promise<void> {
+    const until = Date.now() + PEER_MESSAGE_WAIT_MS
+    while (await this.#readPeerMessages(entry)) {
+      if ((entry.peerMessages?.length ?? 0) > 0 || taken() || entry.state === 'disposed' || Date.now() >= until) return
+      await Promise.race([attached, new Promise(resolve => { setTimeout(resolve, PEER_MESSAGE_POLL_MS) })])
+    }
+  }
+
+  /** Draw the messages that reached the running turn, where they reached it. */
+  async #showPeerMessages(entry: SupervisorEntry, active: ActiveTurn): Promise<void> {
+    await this.#readPeerMessages(entry)
+    for (const peer of entry.peerMessages?.splice(0) ?? []) {
+      await this.#appendSafely(active, { kind: 'steering', phase: 'completed', title: PEER_MESSAGE_TITLE, summary: this.#peerText(peer) })
+    }
+  }
+
+  /** The title of the DSH session that Claude Code knows under `name`. */
+  #titleOf(name: string): string | undefined {
+    const agent = this.#resolveAgent(name)
+    return agent === undefined ? undefined : sessionTitle(agent.session.snapshotEvents())
+  }
+
+  /** A SendMessage input that names a DSH session by its title. */
+  #withSessionTitle(input: unknown): unknown {
+    const to = (input as { to?: unknown } | null | undefined)?.to
+    // An address can end in the ref of its session: `name [3fa9c1]`.
+    const title = typeof to === 'string' ? this.#titleOf(to.replace(/ \[[0-9a-f]+\]$/u, '')) : undefined
+    return title === undefined ? input : { ...(input as object), to: title }
+  }
+
+  #peerText(peer: PeerMessage): string {
+    return redactText(`${this.#titleOf(peer.from) ?? peer.from}:\n${peer.text}`, NATIVE_RESULT_MAX_CHARS)
   }
 
   /** The turn for a follow-up whose scheduled turn is already gone (it timed
@@ -3383,6 +3455,8 @@ export class ClaudeSupervisor {
         else void entry.process.startProxy().then(proxy => { if (proxy !== undefined) regionWatch.startedWith(proxy ?? undefined) })
       }
     }
+    const conversation = this.#conversationOf(entry)
+    if (conversation !== undefined) void this.#peerMessages.follow(conversation, true)
     entry.pump = this.#runDetached(() => this.#pump(entry))
     entry.sdkInitialization = withTimeout(
       entry.query.initializationResult(),
@@ -3476,6 +3550,7 @@ export class ClaudeSupervisor {
       entry.namesPrompts = message.namesPrompts
       if (message.model !== undefined) entry.reportedModel = message.model
       entry.claudeSessionId = message.sessionId
+      void this.#peerMessages.follow(message.sessionId)
       // A CLI without prompt lifecycle frames sends system/init as each turn
       // starts: the prompts the open turn wrote are in the session now. A CLI
       // with them acknowledges each prompt by its own frame (below). Before
@@ -3829,7 +3904,7 @@ export class ClaudeSupervisor {
           // Written before the sidecar record, which reads it to decide
           // who draws the card. The prose before the call goes in the same
           // batch, as marked rows the plugin draws just above the card.
-          // PLUGIN_DRAWN_TOOLS (Task, Agent, Workflow) get
+          // PLUGIN_DRAWN_TOOLS (Task, Agent, Workflow, SendMessage) get
           // a call record instead, with their prose before it, so the card
           // draws in call order; without one it stays in the step's group.
           // A row goes to the log now, a step of held calls after it: with
@@ -3861,7 +3936,7 @@ export class ClaudeSupervisor {
           summary: message.parentToolUseId === undefined ? rootCallSummary(message.toolName, message.input) : `Subagent called ${message.toolName}`,
           // A subagent's calls keep their input too: the teammate panel titles
           // each row from it. normalizeActivity caps nested detail small.
-          detail: message.input,
+          detail: message.toolName === 'SendMessage' ? this.#withSessionTitle(message.input) : message.input,
         })
         // The lead's own list, or the task board every member shares.
         if (message.toolName === 'TodoWrite' && message.parentToolUseId === undefined) {
@@ -3926,6 +4001,7 @@ export class ClaudeSupervisor {
           if (active.handoff) active.handoff.timing.firstFrameMs ??= performance.now() - active.handoff.submitted
           this.#startResponse(active)
           await this.#retractUnkeptProse(active)
+          await this.#showPeerMessages(entry, active)
           active.request = {
             segmentLength: active.segment.length,
             ...(active.segment.length === 0 ? {} : { lastText: active.segment.at(-1)!.text }),
