@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest'
 import type {
   Options as ClaudeOptions,
   ModelInfo,
@@ -24,6 +24,8 @@ import { AsyncQueue } from '../src/async-queue.ts'
 import { latestClaudeModels, resetClaudeModels } from '../src/model-catalog.ts'
 import { EMPTY_REWIND_STATE, planRewind } from '../src/rewind.ts'
 import { ClaudeSidecarRepository } from '../src/sidecar.ts'
+import { mountClaudeSteering } from '../src/steering.ts'
+import { NativeToolRows } from '../src/native-tool-rows.ts'
 import { WorkflowTranscripts } from '../src/workflow-transcripts.ts'
 import { deriveTeam } from '../src/client/team.ts'
 import { teammateTranscript } from '../src/client/conversation-sidecar.ts'
@@ -4582,6 +4584,169 @@ describe('Claude native renderer mirroring', () => {
     expect(activities.filter(activity => activity.toolUseId === 'tool-1').map(activity => [activity.kind, activity.renderer]))
       .toEqual([['tool-call', 'native'], ['tool-result', 'native']])
     await runtime.dispose()
+  })
+
+  describe('a message steered into a turn', () => {
+    const frame = (event: object) => ({ type: 'stream_event', event }) as unknown as SDKMessage
+    const responseStarts = frame({ type: 'message_start', message: {} })
+    const responseEnds = frame({ type: 'message_delta', delta: {}, usage: { output_tokens: 3 } })
+    const read = (uuid: string | undefined) => ({ type: 'command_lifecycle', command_uuid: uuid, state: 'started', session_id: 'claude-session-1' }) as unknown as SDKMessage
+    /** Runs one turn with the steering bridge on its agent. */
+    const start = async (proxiedTools?: Set<string>) => {
+      const transport = factory()
+      const owner = fakeAgent()
+      const runtime = nativeRows(transport.create)
+      type Message = { id: string; role: 'user'; source: { kind: 'user' }; content: { type: 'text'; text: string }[] }
+      const pending: Message[] = []
+      Object.assign(owner.agent, { inbox: {
+        get nextStep() { return pending },
+        remove: (id: string) => {
+          const at = pending.findIndex(message => message.id === id)
+          if (at >= 0) pending.splice(at, 1)
+          return at >= 0
+        },
+        append: (_target: string, message: Message) => { pending.push(message) },
+      } })
+      let inserted: ((payload: object) => void) | undefined
+      mountClaudeSteering({ on: (_event: string, listener: (payload: object) => void) => { inserted = listener; return () => undefined } } as never,
+        runtime, { imageLimits: {} } as never, () => true, message => { throw new Error(message) })
+      const output = await runtime.runTurn({ agent: owner.agent, prompt: 'write the report', ...(proxiedTools === undefined ? {} : { proxiedTools }) })
+      const collected = proxiedTools === undefined ? collect(output) : Promise.resolve([])
+      const query = transport.queries[0]!
+      const input = query.input[Symbol.asyncIterator]()
+      await input.next()
+      query.push(init())
+      const steer = (id: string, text: string) => {
+        const message: Message = { id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] }
+        pending.push(message)
+        inserted!({ agent: owner.agent, message })
+      }
+      /** The prose and user rows of the session, in log order. */
+      const log = () => (owner.events as Row[]).flatMap(event => {
+        const message = (event.type === 'user/message' ? event.data : event.data.message) as { content?: { type: string; text?: string }[] } | undefined
+        return ['user/message', 'assistant/message'].includes(event.type) && message?.content?.[0]?.type === 'text' ? [message.content[0].text] : []
+      })
+      return { runtime, collected, query, input, steer, pending, log, output, agent: owner.agent }
+    }
+
+    const callStarts = frame({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tool-1', name: 'Bash', input: {} } })
+
+    it('stands after the text and the call that Claude was writing', async () => {
+      const { runtime, collected, query, input, steer, pending, log } = await start()
+      query.push(responseStarts)
+      query.push(delta('Listing '))
+      await vi.waitFor(() => { expect(runtime.responseEnd('dsh-session-1')).toBeDefined() })
+      steer('message-1', 'Skip the tests.')
+      steer('message-2', 'Keep it short.')
+      await new Promise(resolve => { setTimeout(resolve, 20) })
+      expect(pending.map(message => message.id)).toEqual(['message-1', 'message-2'])
+      query.push(delta('first.'))
+      query.push(callStarts)
+      query.push(toolCallMessage)
+      query.push(responseEnds)
+      const sent = [(await input.next()).value, (await input.next()).value] as { uuid?: string; message: { content: unknown } }[]
+      expect(sent.map(prompt => prompt.message.content)).toEqual(['Skip the tests.', 'Keep it short.'])
+      await vi.waitFor(() => { expect(log()).toEqual(['Listing first.', 'Skip the tests.', 'Keep it short.']) })
+      expect(pending).toEqual([])
+      // The tool still runs: a message goes out at once.
+      steer('message-3', 'Use the cache.')
+      expect(((await input.next()).value as { message: { content: unknown } }).message.content).toBe('Use the cache.')
+
+      query.push(toolResultMessage)
+      for (const prompt of sent) query.push(read(prompt.uuid))
+      query.push(responseStarts)
+      query.push(delta('Done.'))
+      query.push(responseEnds)
+      query.push(result('Done.'))
+      expect(await collected).toContainEqual({ type: 'blocks', blocks: [{ type: 'text', text: 'Done.' }] })
+      await runtime.dispose()
+    })
+
+    it('waits until the Host has the proxied call in its log', async () => {
+      const { runtime, query, steer, pending, output, agent } = await start(new Set(['Bash']))
+      query.push(responseStarts)
+      query.push(delta('Listing first.'))
+      query.push(callStarts)
+      query.push(toolCallMessage)
+      await vi.waitFor(() => { expect(runtime.responseEnd('dsh-session-1')).toBeDefined() })
+      steer('message-1', 'Skip the tests.')
+      query.push(responseEnds)
+      query.push(toolResultMessage)
+      const iterator = output[Symbol.asyncIterator]()
+      while ((await iterator.next()).value?.type !== 'tool-calls') { /* The Host draws the prose before the call. */ }
+      await new Promise(resolve => { setTimeout(resolve, 20) })
+      expect(pending).toHaveLength(1)
+      await runtime.proxyResult(agent, output, 'tool-1', new AbortController().signal)
+      await vi.waitFor(() => { expect(pending).toEqual([]) })
+      await runtime.dispose()
+    })
+
+    it('leaves a message sent during the last answer to the Host', async () => {
+      const { runtime, collected, query, steer, pending, log } = await start()
+      query.push(responseStarts)
+      query.push(delta('The report is '))
+      await vi.waitFor(() => { expect(runtime.responseEnd('dsh-session-1')).toBeDefined() })
+      steer('message-1', 'Add a summary.')
+      query.push(delta('ready.'))
+      query.push(responseEnds)
+      await new Promise(resolve => { setTimeout(resolve, 20) })
+      steer('message-2', 'Keep it short.')
+      query.push(result('The report is ready.'))
+      expect(await collected).toContainEqual({ type: 'blocks', blocks: [{ type: 'text', text: 'The report is ready.' }] })
+      await new Promise(resolve => { setTimeout(resolve, 20) })
+      expect(pending.map(message => message.id)).toEqual(['message-1', 'message-2'])
+      expect(log()).toEqual([])
+      await runtime.dispose()
+    })
+
+    it('goes out after each answer while the turn waits on a background task', async () => {
+      const { runtime, collected, query, input, steer, pending, log } = await start()
+      /** Each answer that goes to the log, and the messages logged before it. */
+      const settled: [string, number][] = []
+      const settleProse = vi.spyOn(NativeToolRows.prototype, 'settleProse').mockImplementation(prose => {
+        settled.push([prose.map(block => block.text).join(''), log().length])
+        return true
+      })
+      onTestFinished(() => { settleProse.mockRestore() })
+      const answers = async (text: string, during: () => void) => {
+        query.push(responseStarts)
+        query.push(delta(text))
+        await vi.waitFor(() => { expect(runtime.responseEnd('dsh-session-1')).toBeDefined() })
+        during()
+        query.push(responseEnds)
+        await new Promise(resolve => { setTimeout(resolve, 20) })
+        expect(pending).toHaveLength(1)
+        query.push(result(text))
+      }
+      const sent = async () => ((await input.next()).value as { message: { content: unknown } }).message.content
+      query.push({ type: 'system', subtype: 'task_started', task_id: 'task-1', description: 'server', task_type: 'local_bash', is_backgrounded: true, session_id: 'claude-session-1' } as unknown as SDKMessage)
+      await answers('The server runs.', () => { steer('message-1', 'How is it going?') })
+      expect(await sent()).toBe('How is it going?')
+      await answers('No errors so far.', () => { steer('message-2', 'Check the port.') })
+      expect(await sent()).toBe('Check the port.')
+      await answers('Port 8080.', () => { steer('message-3', 'Stop it.') })
+      expect(await sent()).toBe('Stop it.')
+      await vi.waitFor(() => { expect(log()).toEqual(['How is it going?', 'Check the port.', 'Stop it.']) })
+      // Each answer was logged before the message that was typed during it.
+      expect(settled).toEqual([['The server runs.', 0], ['No errors so far.', 1], ['Port 8080.', 2]])
+      void collected.catch(() => undefined)
+      await runtime.dispose()
+    })
+
+    it('stays in the queue when the turn fails before the response ends', async () => {
+      const { runtime, collected, query, steer, pending, log } = await start()
+      const failed = collected.catch((error: unknown) => error)
+      query.push(responseStarts)
+      query.push(delta('The report'))
+      await vi.waitFor(() => { expect(runtime.responseEnd('dsh-session-1')).toBeDefined() })
+      steer('message-1', 'Add a summary.')
+      query.push({ ...result('') as object, subtype: 'error_during_execution', is_error: true, errors: ['connection lost'] } as unknown as SDKMessage)
+      await failed
+      await new Promise(resolve => { setTimeout(resolve, 20) })
+      expect(pending.map(message => message.id)).toEqual(['message-1'])
+      expect(log()).not.toContain('Add a summary.')
+      await runtime.dispose()
+    })
   })
 
   describe('an answer whose result names no prompt', () => {

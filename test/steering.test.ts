@@ -40,6 +40,7 @@ function fakeAgent(pending: UserMessage[]) {
 function mount(
   supervisor: { canSteer: () => boolean; deliverSteering: () => 'delivered' | 'unavailable' | 'next-turn' },
   native = false,
+  readImage: (ref: { bytes: number }) => Promise<unknown> = vi.fn(),
 ) {
   let listener: InboxListener | undefined
   const warnings: string[] = []
@@ -52,13 +53,13 @@ function mount(
     },
   }
   const attachments = {
-    imageLimits: { maxImagesPerMessage: 4, maxImageBytes: 1_000, maxTotalImageBytes: 4_000 },
-    readImage: vi.fn(),
+    imageLimits: { maxImagesPerMessage: 4, maxImageBytes: 1_000, maxTotalImageBytes: 4_000, maxMessageImageBytes: 4_000, maxImagePixels: 1_000_000, mediaTypes: ['image/png'] },
+    readImage,
     fileHostPath: vi.fn(() => '/var/attachments/file'),
   }
   const dispose = mountClaudeSteering(
     ctx as never,
-    { turnPrepared: () => undefined, ...supervisor } as never,
+    { turnPrepared: () => undefined, responseEnd: () => undefined, ...supervisor } as never,
     attachments as never,
     () => native,
     message => { warnings.push(message) },
@@ -186,7 +187,7 @@ describe('steering bridge', () => {
     const warnings: string[] = []
     mountClaudeSteering(
       { on: (_event: string, handler: typeof listener) => { listener = handler; return () => {} } } as never,
-      { canSteer: () => true, turnPrepared: () => undefined, deliverSteering } as never,
+      { canSteer: () => true, turnPrepared: () => undefined, responseEnd: () => undefined, deliverSteering } as never,
       { imageLimits: { maxImagesPerMessage: 4 }, readImage: vi.fn(), fileHostPath: vi.fn() } as never,
       () => false,
       message => { warnings.push(message) },
@@ -226,6 +227,107 @@ describe('steering bridge', () => {
     expect(deliverSteering).not.toHaveBeenCalled()
     expect(pending.map(item => item.id)).toEqual(['message-1'])
     expect(warnings[0]).toContain('kept for the next turn')
+  })
+
+  describe('while Claude writes a response', () => {
+    /** Responses of one Claude turn; `end` completes the open one. */
+    const writing = () => {
+      let open: { promise: Promise<void>; end: () => void } | undefined
+      const start = () => {
+        let end: () => void = () => undefined
+        const promise = new Promise<void>(resolve => { end = resolve })
+        open = { promise, end }
+      }
+      start()
+      return { start, responseEnd: () => open?.promise, end: () => { const done = open; open = undefined; done?.end() } }
+    }
+
+    it('keeps a message pending until the response ends, then delivers and records it once', async () => {
+      const response = writing()
+      const deliverSteering = vi.fn(() => 'delivered' as const)
+      const pending = [userMessage('first', 'message-1'), userMessage('second', 'message-2')]
+      const agent = fakeAgent(pending)
+      const { insert } = mount({
+        canSteer: () => true, deliverSteering, responseEnd: response.responseEnd,
+      } as never, true)
+      for (const message of [...pending]) insert({ agent, message })
+      await settle()
+      expect(pending.map(message => message.id)).toEqual(['message-1', 'message-2'])
+      expect(deliverSteering).not.toHaveBeenCalled()
+
+      response.end()
+      await settle()
+      expect(deliverSteering.mock.calls.map(call => (call as unknown[])[1])).toEqual(['first', 'second'])
+      expect(agent.session.append.mock.calls.map(call => (call[1] as UserMessage).id)).toEqual(['message-1', 'message-2'])
+      expect(pending).toEqual([])
+    })
+
+    it('keeps the order when the image of the first message takes time to read', async () => {
+      const response = writing()
+      const image = { attachmentId: 'sha256:test-image', mediaType: 'image/png', bytes: 3, width: 1, height: 1 }
+      let read: () => void = () => undefined
+      const readImage = (ref: { bytes: number }) => new Promise(resolve => { read = () => { resolve({ ref, data: Uint8Array.from([1, 2, 3]) }) } })
+      const deliverSteering = vi.fn(() => 'delivered' as const)
+      const first = { ...userMessage('', 'message-1'), content: [{ type: 'image', attachment: image }] } as unknown as UserMessage
+      const pending = [first, userMessage('and make it blue', 'message-2')]
+      const agent = fakeAgent(pending)
+      const { insert, warnings } = mount({ canSteer: () => true, deliverSteering, responseEnd: response.responseEnd } as never, true, readImage)
+      for (const message of [...pending]) insert({ agent, message })
+      response.end()
+      await settle()
+      expect(warnings).toEqual([])
+      expect(deliverSteering).not.toHaveBeenCalled()
+      expect(pending.map(message => message.id)).toEqual(['message-2'])
+      read()
+      await settle()
+      expect(agent.session.append.mock.calls.map(call => (call[1] as UserMessage).id)).toEqual(['message-1', 'message-2'])
+    })
+
+    it('waits again when the next response already started', async () => {
+      const response = writing()
+      const deliverSteering = vi.fn(() => 'delivered' as const)
+      const pending = [userMessage('change of plan')]
+      const { insert } = mount({ canSteer: () => true, deliverSteering, responseEnd: response.responseEnd } as never, true)
+      insert({ agent: fakeAgent(pending), message: pending[0]! })
+      response.end()
+      response.start()
+      await settle()
+      expect(deliverSteering).not.toHaveBeenCalled()
+      response.end()
+      await settle()
+      expect(deliverSteering).toHaveBeenCalledTimes(1)
+    })
+
+    it('sends the text of an edit, and nothing after a delete', async () => {
+      const response = writing()
+      const deliverSteering = vi.fn(() => 'delivered' as const)
+      const pending = [userMessage('old words', 'message-1'), userMessage('never mind', 'message-2')]
+      const agent = fakeAgent(pending)
+      const { insert } = mount({ canSteer: () => true, deliverSteering, responseEnd: response.responseEnd } as never, true)
+      for (const message of [...pending]) insert({ agent, message })
+      const edited = userMessage('new words', 'message-1')
+      pending.splice(0, 2, edited)
+      insert({ agent, message: edited })
+      response.end()
+      await settle()
+      expect(deliverSteering.mock.calls.map(call => (call as unknown[])[1])).toEqual(['new words'])
+    })
+
+    it('leaves the message to the Host when the turn ends first', async () => {
+      const response = writing()
+      let running = true
+      const deliverSteering = vi.fn(() => 'delivered' as const)
+      const pending = [userMessage('for the next turn')]
+      const agent = fakeAgent(pending)
+      const { insert } = mount({ canSteer: () => running, deliverSteering, responseEnd: response.responseEnd } as never, true)
+      insert({ agent, message: pending[0]! })
+      running = false
+      response.end()
+      await settle()
+      expect(deliverSteering).not.toHaveBeenCalled()
+      expect(agent.inbox.remove).not.toHaveBeenCalled()
+      expect(pending).toHaveLength(1)
+    })
   })
 
   it('stops listening when the plugin disposes it', () => {

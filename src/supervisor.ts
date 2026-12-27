@@ -472,6 +472,8 @@ interface ActiveTurn {
    *  2026-12-10 that alone shut steering off, so a subagent's notice waited
    *  for a turn that a /goal kept from ending. */
   unreadSteered: Set<string>
+  /** Native rows: the response that Claude writes now (`responseEnd`). */
+  response?: { readonly promise: Promise<void>; readonly end: () => void; calls: boolean }
   deferredForGateway?: Set<string>
   /** `preparing`: DSH shows the turn, but it gave Claude nothing yet and draws
    *  nothing that Claude does (`claudeWorks`). The prompt goes out seconds
@@ -1307,6 +1309,40 @@ export class ClaudeSupervisor {
    *  Claude its prompt, or ended without it. Undefined when there is none. */
   turnPrepared(sessionId: string): Promise<void> | undefined {
     return this.#turnAdmissions.find(admission => (admission.request.agent.id as string) === sessionId)?.completion
+  }
+
+  /** Settles when Claude can read a message that joins the turn: the response
+   *  it writes now called tools, and its prose and calls are in the log.
+   *  Undefined when a message can go out at once.
+   *
+   *  Claude Code reads a steered message between two requests. A message
+   *  recorded while a response still streams stood above that response, which
+   *  is logged at its end, and read as the question it answers.
+   *
+   *  A response without a tool call can be the last one of the turn. Claude
+   *  Code can write its result before it reads a message that goes out then,
+   *  and it answers that message in a turn that no DSH turn draws. So this
+   *  stays unsettled: the message waits in the inbox, and the Host takes it
+   *  when the turn completes. After a failure or a Stop it stays there as
+   *  pending. If a Stop hook continues the turn, the next response decides.
+   *  While the turn waits on background tasks, the result settles it. */
+  responseEnd(sessionId: string): Promise<void> | undefined {
+    return this.#entries.get(sessionId)?.active?.response?.promise
+  }
+
+  #startResponse(active: ActiveTurn): void {
+    if (active.rows === undefined) return
+    const earlier = active.response
+    let end: () => void = () => undefined
+    const promise = new Promise<void>(resolve => { end = resolve })
+    active.response = { promise, end, calls: false }
+    earlier?.end()
+  }
+
+  #endResponse(active: ActiveTurn): void {
+    const response = active.response
+    delete active.response
+    response?.end()
   }
 
   canSteer(sessionId: string): boolean {
@@ -3873,6 +3909,7 @@ export class ClaudeSupervisor {
         if (message.parentToolUseId !== undefined) return
         if (message.phase === 'start') {
           if (active.handoff) active.handoff.timing.firstFrameMs ??= performance.now() - active.handoff.submitted
+          this.#startResponse(active)
           await this.#retractUnkeptProse(active)
           active.request = {
             segmentLength: active.segment.length,
@@ -3887,6 +3924,7 @@ export class ClaudeSupervisor {
         } else if (message.phase === 'token') {
           if (active.handoff) active.handoff.timing.firstBlockMs ??= performance.now() - active.handoff.submitted
           active.requestOutputAt ??= Date.now()
+          if (message.blockType === 'tool_use' && active.response !== undefined) active.response.calls = true
           if (!active.outputStarted) {
             active.outputStarted = true
             active.output.push({ type: 'output-started', kind: outputKind(message.blockType) })
@@ -3894,6 +3932,12 @@ export class ClaudeSupervisor {
         } else {
           // The response is complete: its proxied calls go out as one step.
           active.steps?.endMessage()
+          const response = active.response
+          if (response?.calls === true) {
+            const drawing = active.steps?.drawing()
+            if (drawing === undefined) this.#endResponse(active)
+            else void drawing.then(() => { if (active.response === response) this.#endResponse(active) })
+          }
           const outputTokens = message.outputTokens ?? 0
           if (active.requestOutputAt !== undefined && outputTokens > 0) {
             active.decodeMs += Math.max(0, Date.now() - active.requestOutputAt)
@@ -4388,6 +4432,9 @@ export class ClaudeSupervisor {
     active.text = ''
     this.#closeTranscriptTextSegment(active)
     active.thinking = ''
+    // Claude is idle and the turn stays open: nothing else would let a held
+    // message out. Its prose is in the log now, so the message follows it.
+    if (active.phase === 'waiting-tasks') this.#endResponse(active)
   }
 
   /** The turn's accounting, recorded once the turn is actually over.
