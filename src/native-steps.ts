@@ -134,10 +134,11 @@ interface CallGroup {
  * `call` takes each root tool call; a proxied one is held until the model
  * response ends (`endMessage`, a result, or a call of the next response),
  * then all proxied calls of the response go out through `emit` as one step.
- * Each proxy gets Claude's result as it arrives, except the last one: it waits
- * until every root call of the group has its answer. The open step then ends,
- * so the step gate closes until the next one starts (`release`), and nothing
- * is written into a step the Host has already ended.
+ * Each proxy gets Claude's result as it arrives, while another proxy of the
+ * group still waits for one. The last results wait until every root call of
+ * the group has its answer. The open step then ends, so the step gate closes
+ * until the next one starts (`release`), and nothing is written into a step
+ * the Host has already ended.
  */
 export class NativeSteps {
   readonly #proxied: ReadonlySet<string>
@@ -258,8 +259,8 @@ export class NativeSteps {
     }
   }
 
-  /** The result of a proxied call: once Claude has it, and for the last one of
-   *  a response once every root call of that response is answered. */
+  /** The result of a proxied call: once Claude has it and another proxy of the
+   *  response still waits, or once every root call of the response is answered. */
   wait(toolUseId: string, signal?: AbortSignal): Promise<ProxyResult> {
     if (this.#undrawn?.calls.has(toolUseId) === true) this.#drew()
     const entry = this.#waiters.get(toolUseId)
