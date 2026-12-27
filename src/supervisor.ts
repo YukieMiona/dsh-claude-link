@@ -3809,8 +3809,8 @@ export class ClaudeSupervisor {
           && active.steps?.call(message.toolUseId, message.toolName, message.input, message.messageId) === true
         if (proxied) {
           // The DSH loop draws this call in its own step (native-steps.ts).
-          // The prose before it is that step's message: kept apart, so a
-          // rows call later in the same response does not take it.
+          // The prose before it is that step's message, unless a row of the
+          // same response goes to the log first and takes it along.
           this.#closeTranscriptTextSegment(active)
           active.stepProse.push(...active.segment.splice(0))
           active.segmentBreak = true
@@ -3822,10 +3822,15 @@ export class ClaudeSupervisor {
           // PLUGIN_DRAWN_TOOLS (Task, Agent, Workflow) get
           // a call record instead, with their prose before it, so the card
           // draws in call order; without one it stays in the step's group.
-          const hostRow = active.rows?.call(message.toolUseId, message.toolName, message.input, active.segment) === true
+          // A row goes to the log now, a step of held calls after it: with
+          // the prose left to that step, a question stood above the texts
+          // that came before it.
+          const prose = [...active.stepProse, ...active.segment]
+          const hostRow = active.rows?.call(message.toolUseId, message.toolName, message.input, prose) === true
           if (hostRow) active.steps?.rowWritten(message.toolUseId)
-          const placed = hostRow ? 'row' : active.rows?.anchor(message.toolUseId, message.toolName, active.segment) ?? 'none'
+          const placed = hostRow ? 'row' : active.rows?.anchor(message.toolUseId, message.toolName, prose) ?? 'none'
           if (placed !== 'none') {
+            active.stepProse.length = 0
             active.segment.length = 0
             this.#liveReset(active)
             anchored = placed === 'anchored'

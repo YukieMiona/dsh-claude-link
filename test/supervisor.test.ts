@@ -5829,7 +5829,8 @@ describe('Claude native steps', () => {
       seen.push(next.value)
       if (next.value.type === 'tool-calls') break
     }
-    expect(seen.filter(event => event.type === 'blocks')).toEqual([{ type: 'blocks', blocks: [{ type: 'text', text: 'Listing first.' }] }])
+    // The Grep row went to the log before the step: the text stands with it.
+    expect(seen.filter(event => event.type === 'blocks')).toEqual([])
     expect(seen.at(-1)).toEqual({ type: 'tool-calls', calls: [{ id: 'tool-1', name: 'bash', arguments: '{"command":"ls -la"}' }] })
     await expect(runtime.proxyResult(owner.agent, output, 'tool-1', new AbortController().signal)).resolves.toEqual({ text: 'listed', isError: false })
     // The Host writes the proxied call itself; only the Grep call has plugin rows.
@@ -5855,6 +5856,36 @@ describe('Claude native steps', () => {
     expect(activities.filter(activity => activity.toolUseId === 'tool-1').map(activity => [activity.kind, activity.renderer, activity.step]))
       .toEqual([['tool-call', 'native', 1], ['tool-result', 'native', 1]])
     expect(activities.some(activity => activity.step === 2)).toBe(true)
+    await runtime.dispose()
+  })
+
+  it('puts a question below the texts before it, also with a held call between them', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create, 4, 60_000, undefined, 'native')
+    Object.assign(configs.get(runtime)!, { nativeToolRows: () => ({ ok: true, reason: '' }) })
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'ask me', proxiedTools: new Set(['TaskCreate']) })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(delta('First text.'))
+    query.push({ type: 'assistant', message: { id: 'msg-1', role: 'assistant', content: [{ type: 'thinking', thinking: 'Weigh both.' }] } } as unknown as SDKMessage)
+    query.push(delta('Second text.'))
+    query.push(assistantCall('msg-1', 'tool-1', 'TaskCreate', { subject: 'Check' }))
+    query.push(delta('Third text.'))
+    query.push(assistantCall('msg-1', 'tool-2', 'AskUserQuestion', { questions: [{ question: 'Which?', header: 'Files', multiSelect: false, options: [{ label: 'A', description: 'a' }, { label: 'B', description: 'b' }] }] }))
+    query.push(toolResultFor('tool-1', 'created'))
+    const seen: ClaudeTurnStreamEvent[] = []
+    const iterator = output[Symbol.asyncIterator]()
+    for (;;) {
+      const next = await iterator.next()
+      expect(next.done).toBe(false)
+      seen.push(next.value)
+      if (next.value.type === 'tool-calls') break
+    }
+    const written = owner.events.flatMap(event => event.type !== 'assistant/message' ? [] : (event.data as { message: { content: { type: string; text?: string; name?: string }[] } }).message.content.map(block => block.text ?? block.name))
+    expect(written).toEqual(['First text.', 'Weigh both.', 'Second text.', 'Third text.', 'ask_user_question'])
+    // The step that follows holds the call only: nothing is drawn twice.
+    expect(seen.filter(event => event.type === 'blocks')).toEqual([])
     await runtime.dispose()
   })
 
