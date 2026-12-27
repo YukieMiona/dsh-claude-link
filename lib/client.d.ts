@@ -20,6 +20,7 @@ declare const en: {
   readonly toolAnswers: "Answers";
   readonly steeredMessage: "Your steered message";
   readonly planFeedbackMessage: "Your changes to the plan";
+  readonly peerMessage: "Message from another session";
   readonly toolError: "Error";
   readonly markdownCopy: "Copy";
   readonly markdownCopied: "Copied";
