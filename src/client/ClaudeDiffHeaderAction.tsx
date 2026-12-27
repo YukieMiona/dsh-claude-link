@@ -82,8 +82,12 @@ function DiffGlyph() {
   )
 }
 
+/** A merged pull request that no checkout sits on has landed: its own counts
+ *  are not changes of this session any more. A checkout counts only what came
+ *  after its merge. */
 function diffTotal(projection: ClaudeClientProjection, key: 'additions' | 'deletions'): number {
   return [projection.repository, ...(projection.repositories ?? [])]
+    .filter(repository => repository?.pullRequestOnly !== true || repository.pullRequest?.state === 'open')
     .reduce((sum, repository) => sum + (repository?.diff?.[key] ?? 0), 0)
 }
 
