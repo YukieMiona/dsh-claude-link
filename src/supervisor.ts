@@ -472,6 +472,8 @@ interface ActiveTurn {
    *  2026-12-10 that alone shut steering off, so a subagent's notice waited
    *  for a turn that a /goal kept from ending. */
   unreadSteered: Set<string>
+  /** Native rows: the response that Claude writes now (`responseEnd`). */
+  response?: { readonly promise: Promise<void>; readonly end: () => void }
   deferredForGateway?: Set<string>
   /** `preparing`: DSH shows the turn, but it gave Claude nothing yet and draws
    *  nothing that Claude does (`claudeWorks`). The prompt goes out seconds
@@ -1307,6 +1309,42 @@ export class ClaudeSupervisor {
    *  Claude its prompt, or ended without it. Undefined when there is none. */
   turnPrepared(sessionId: string): Promise<void> | undefined {
     return this.#turnAdmissions.find(admission => (admission.request.agent.id as string) === sessionId)?.completion
+  }
+
+  /** Settles once the response that Claude writes now is complete and its
+   *  prose has its place in the log. Undefined when Claude writes none.
+   *
+   *  Claude Code reads a steered message between two requests. A message
+   *  recorded while a response still streams stood above that response, which
+   *  is logged at its end, and read as the question it answers. A turn that
+   *  ends or fails first leaves it unsettled: its process takes no more input,
+   *  and the message stays in the inbox for the Host. */
+  responseEnd(sessionId: string): Promise<void> | undefined {
+    return this.#entries.get(sessionId)?.active?.response?.promise
+  }
+
+  /** Log the prose before a message that joins the turn now. */
+  settleBeforeMessage(sessionId: string): void {
+    const active = this.#entries.get(sessionId)?.active
+    if (active?.rows === undefined || active.segment.length === 0 || !active.rows.settleProse(active.segment)) return
+    active.segment.length = 0
+    if (active.request !== undefined) active.request.kept = true
+    this.#liveReset(active)
+  }
+
+  #startResponse(active: ActiveTurn): void {
+    if (active.rows === undefined) return
+    const earlier = active.response
+    let end: () => void = () => undefined
+    const promise = new Promise<void>(resolve => { end = resolve })
+    active.response = { promise, end }
+    earlier?.end()
+  }
+
+  #endResponse(active: ActiveTurn): void {
+    const response = active.response
+    delete active.response
+    response?.end()
   }
 
   canSteer(sessionId: string): boolean {
@@ -3873,6 +3911,7 @@ export class ClaudeSupervisor {
         if (message.parentToolUseId !== undefined) return
         if (message.phase === 'start') {
           if (active.handoff) active.handoff.timing.firstFrameMs ??= performance.now() - active.handoff.submitted
+          this.#startResponse(active)
           await this.#retractUnkeptProse(active)
           active.request = {
             segmentLength: active.segment.length,
@@ -3894,6 +3933,13 @@ export class ClaudeSupervisor {
         } else {
           // The response is complete: its proxied calls go out as one step.
           active.steps?.endMessage()
+          const drawing = active.steps?.drawing()
+          if (drawing === undefined) {
+            this.#endResponse(active)
+          } else {
+            const response = active.response
+            void drawing.then(() => { if (active.response === response) this.#endResponse(active) })
+          }
           const outputTokens = message.outputTokens ?? 0
           if (active.requestOutputAt !== undefined && outputTokens > 0) {
             active.decodeMs += Math.max(0, Date.now() - active.requestOutputAt)
@@ -4593,6 +4639,7 @@ export class ClaudeSupervisor {
       await this.#upsertTranscriptText(active)
       if ((active.phase === 'primary' || active.phase === 'follow-up') && this.#hasRunningTasks(entry, active)) {
         active.phase = 'waiting-tasks'
+        this.#endResponse(active)
         await this.#appendSafely(active, {
           kind: 'status',
           phase: 'updated',

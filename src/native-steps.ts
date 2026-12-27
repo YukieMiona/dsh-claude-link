@@ -152,6 +152,8 @@ export class NativeSteps {
    *  `#waiters` but is still drawn by the Host. */
   readonly #drawn = new Set<string>()
   #gate: { promise: Promise<void>; open: () => void } | undefined
+  /** The step that went out last, until the Host runs its first call. */
+  #undrawn: { readonly calls: ReadonlySet<string>; readonly promise: Promise<void>; readonly open: () => void } | undefined
   #settled: string | undefined
 
   constructor(proxied: ReadonlySet<string>, emit: (calls: readonly StepToolCall[]) => void) {
@@ -242,6 +244,7 @@ export class NativeSteps {
   /** The result of a proxied call, once Claude has it and every root call of
    *  its response is answered. */
   wait(toolUseId: string, signal?: AbortSignal): Promise<ProxyResult> {
+    if (this.#undrawn?.calls.has(toolUseId) === true) this.#drew()
     const entry = this.#waiters.get(toolUseId)
     if (entry === undefined) return Promise.resolve({ text: this.#settled ?? 'dsh-claude: no Claude Code call has this id', isError: true })
     if (signal === undefined) return entry.promise
@@ -272,6 +275,19 @@ export class NativeSteps {
    *  step's start, the turn's end, or STEP_GATE_TIMEOUT_MS. */
   gate(): Promise<void> | undefined {
     return this.#gate?.promise
+  }
+
+  /** Settles once the prose and the calls of the last step are in the Host's
+   *  log: the Host writes them before it runs the first call. Undefined when
+   *  they are there. A turn that ends first leaves it unsettled. */
+  drawing(): Promise<void> | undefined {
+    return this.#undrawn?.promise
+  }
+
+  #drew(): void {
+    const undrawn = this.#undrawn
+    this.#undrawn = undefined
+    undrawn?.open()
   }
 
   /** The next step started: open the gate, unless that step has all its
@@ -307,6 +323,10 @@ export class NativeSteps {
     if (group === undefined || group.flushed || group.proxied.length === 0) return
     group.flushed = true
     this.#steps.push(group)
+    this.#drew()
+    let open: () => void = () => undefined
+    const promise = new Promise<void>(resolve => { open = resolve })
+    this.#undrawn = { calls: new Set(group.proxied.map(call => call.id)), promise, open }
     this.#emit([...group.proxied])
   }
 

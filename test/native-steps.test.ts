@@ -169,6 +169,21 @@ describe('native steps: grouping', () => {
     expect(native.gate()).toBeUndefined()
   })
 
+  it('tells when the Host has the step that went out last in its log', async () => {
+    const native = new NativeSteps(new Set(['Bash']), () => undefined)
+    expect(native.drawing()).toBeUndefined()
+    native.call('t1', 'Bash', { command: 'ls' }, 'msg-1')
+    native.endMessage()
+    let drawn = false
+    const drawing = native.drawing()!.then(() => { drawn = true })
+    await Promise.resolve()
+    expect(drawn).toBe(false)
+    // The Host writes the prose and the calls of a step before it runs a call.
+    void native.wait('t1')
+    await drawing
+    expect(native.drawing()).toBeUndefined()
+  })
+
   it('rejects a wait whose signal aborts', async () => {
     const native = new NativeSteps(new Set(['Bash']), () => undefined)
     native.call('t1', 'Bash', {}, 'msg-1')
