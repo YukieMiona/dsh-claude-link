@@ -134,10 +134,11 @@ interface CallGroup {
  * `call` takes each root tool call; a proxied one is held until the model
  * response ends (`endMessage`, a result, or a call of the next response),
  * then all proxied calls of the response go out through `emit` as one step.
- * Claude's results are kept per call; when every root call of the group has
- * its answer, the waiting proxies get theirs. The open step then ends, so the
- * step gate closes until the next one starts (`release`), and nothing is
- * written into a step the Host has already ended.
+ * Each proxy gets Claude's result as it arrives, while another proxy of the
+ * group still waits for one. The last results wait until every root call of
+ * the group has its answer. The open step then ends, so the step gate closes
+ * until the next one starts (`release`), and nothing is written into a step
+ * the Host has already ended.
  */
 export class NativeSteps {
   readonly #proxied: ReadonlySet<string>
@@ -148,6 +149,8 @@ export class NativeSteps {
    *  step; the Host runs the others after it, one by one. */
   readonly #steps: CallGroup[] = []
   readonly #waiters = new Map<string, Waiter>()
+  /** The proxied calls that the Host runs or ran. */
+  readonly #waited = new Set<string>()
   /** Every call this turn sent through the DSH loop. A committed call leaves
    *  `#waiters` but is still drawn by the Host. */
   readonly #drawn = new Set<string>()
@@ -229,24 +232,42 @@ export class NativeSteps {
     // still be streaming; its later calls then form a new group.
     this.#flush()
     group.answered.set(toolUseId, { text: proxyResultText(output), isError })
-    if (!this.#complete(group)) return
+    if (!this.#complete(group)) {
+      this.#answerEarly(group)
+      return
+    }
     this.#groups.splice(at, 1)
     if (group.proxied.length === 0) return
-    // Every root call of the group is answered: hand the proxies their
-    // results together, so the Host starts the next step only when no row of
-    // this one is still open.
-    for (const call of group.proxied) this.#waiters.get(call.id)?.resolve(group.answered.get(call.id)!)
+    this.#answer(group)
     // A later group can finish first. The open step then still waits for
     // results, which only a running pump brings.
     if (this.#steps[0] === group) this.#close()
   }
 
-  /** The result of a proxied call, once Claude has it and every root call of
-   *  its response is answered. */
+  /** The Host draws each result at once, and ends the step when it has the
+   *  last one. So results go out while another proxy of the group waits for
+   *  Claude. A call that the Host refused never waits, and holds no step open. */
+  #answerEarly(group: CallGroup): void {
+    if (group.proxied.some(call => this.#waited.has(call.id) && !group.answered.has(call.id))) this.#answer(group)
+  }
+
+  /** Give the waiting proxies of a group the results that it has. */
+  #answer(group: CallGroup): void {
+    for (const call of group.proxied) {
+      const result = group.answered.get(call.id)
+      if (result !== undefined) this.#waiters.get(call.id)?.resolve(result)
+    }
+  }
+
+  /** The result of a proxied call: once Claude has it and another proxy of the
+   *  response still waits, or once every root call of the response is answered. */
   wait(toolUseId: string, signal?: AbortSignal): Promise<ProxyResult> {
     if (this.#undrawn?.calls.has(toolUseId) === true) this.#drew()
     const entry = this.#waiters.get(toolUseId)
     if (entry === undefined) return Promise.resolve({ text: this.#settled ?? 'dsh-claude: no Claude Code call has this id', isError: true })
+    this.#waited.add(toolUseId)
+    const group = this.#groups.find(candidate => candidate.all.has(toolUseId))
+    if (group !== undefined) this.#answerEarly(group)
     if (signal === undefined) return entry.promise
     return new Promise<ProxyResult>((resolve, reject) => {
       const abort = (): void => {
