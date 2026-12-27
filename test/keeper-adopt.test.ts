@@ -808,6 +808,27 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     expect(second.followups).toEqual([])
   })
 
+  it('names the target of a reply, which is the socket of its CLI, by the session title', async () => {
+    const root = fixtureRoot()
+    const h = harness(root, false, { events: [
+      { type: 'turn/start', data: { turn: 1 }, seq: 0, time: 1 },
+      { type: 'step/start', data: { turn: 1, step: 1 }, seq: 1, time: 2 },
+      { type: 'session/title', data: { title: 'Reviews' }, seq: 2, time: 3 },
+    ] })
+    const turn = await h.supervisor.runTurn({ agent: h.agent, prompt: 'answer them', model: 'default' })
+    const query = h.queries[0]!
+    await until(() => readKeeperInfo(query.process.dir)?.claudePid !== undefined && query.sent.length === 1)
+    const own = `uds:/tmp/sockets/${String(readKeeperInfo(query.process.dir)!.claudePid)}.sock`
+    query.push(init)
+    for (const [id, to] of [['toolu_1', own], ['toolu_2', 'uds:/tmp/sockets/1.sock']]) {
+      query.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'SendMessage', input: { to, message: 'Go.' } }] } } as unknown as SDKMessage)
+    }
+    query.push(result('done', query.sent[0]!.uuid!))
+    await drain(turn)
+    const calls = (await h.sidecar.read('kept-session')).activities.filter(activity => activity.kind === 'tool-call')
+    expect(calls.map(activity => (JSON.parse(activity.detail!) as { to: string }).to)).toEqual(['Reviews', 'uds:/tmp/sockets/1.sock'])
+  })
+
   it('leaves a keeper of a session it cannot open to its orphan limit', async () => {
     const root = fixtureRoot()
     const first = harness(root)
