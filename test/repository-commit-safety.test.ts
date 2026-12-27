@@ -169,6 +169,57 @@ describe('update branch by rebase', { timeout: 30_000 }, () => {
     expect(tip(mine, 'feature')).toBe(before)
   })
 
+  it.each(['clean', 'extra file', 'conflict', 'octopus', 'octopus with extra file', 'still local', 'unknown'] as const)(
+    'protects work in a merge by another person: %s', async kind => {
+      const before = await feature()
+      const octopus = kind.startsWith('octopus')
+      if (octopus) {
+        git(other, 'switch', '-qc', 'side')
+        await commit(other, 'side.txt', 'side')
+      }
+      if (kind === 'clean') git(other, 'config', 'user.email', 'base@example.invalid')
+      await mainMoves(kind === 'conflict' ? 'mine.txt' : 'main.txt', 'base change')
+      git(other, 'fetch', '-q')
+      git(other, 'switch', '-q', 'feature')
+      git(other, 'config', 'user.email', 'other@example.invalid')
+      const merge = () => git(other, 'merge', '--no-commit', '--no-ff', 'main', ...(octopus ? ['side'] : []))
+      if (kind === 'conflict') {
+        expect(merge).toThrow()
+        git(other, 'checkout', '--ours', '--', 'mine.txt')
+        git(other, 'add', 'mine.txt')
+      } else merge()
+      if (kind.includes('extra file') || kind === 'still local') await commit(other, 'extra.txt', 'merge with extra work')
+      else git(other, 'commit', '-qm', 'merge')
+      const merged = tip(other, 'HEAD')
+      git(other, 'push', '-q', 'origin', 'feature')
+      if (octopus) {
+        git(other, 'switch', '-q', 'main')
+        git(other, 'merge', '-q', '--no-edit', 'side')
+        git(other, 'push', '-q', 'origin', 'main')
+      }
+      git(mine, 'pull', '-q', '--ff-only')
+      if (kind !== 'still local') git(mine, 'reset', '-q', '--hard', before)
+      const real = runtime()
+      const service = new RepositoryActionService({
+        ...real,
+        spawn: spec => kind === 'unknown' && spec.argv.includes('merge-tree')
+          ? real.spawn({ ...spec, argv: ['git', 'merge-tree', '--invalid'] })
+          : real.spawn(spec),
+      }, async () => 'claude')
+      const update = act(mine, { action: 'update-branch', baseBranch: 'main' }, service)
+      if (kind === 'clean' || kind === 'octopus') {
+        await expect(update).resolves.toMatchObject({ pushed: true })
+        expect(tip(origin, 'feature')).toBe(tip(mine, 'feature'))
+        expect(git(mine, 'show', 'feature:main.txt')).toBe('base change')
+        if (octopus) expect(git(mine, 'show', 'feature:side.txt')).toBe('side')
+      } else {
+        await expect(update).rejects.toMatchObject({ code: 'remote-ahead' })
+        expect(tip(origin, 'feature')).toBe(merged)
+        expect(tip(mine, 'feature')).toBe(kind === 'still local' ? merged : before)
+      }
+    },
+  )
+
   it('accepts a commit of someone else that was reworded here', async () => {
     await feature()
     git(other, 'config', 'user.email', 'other@example.invalid')

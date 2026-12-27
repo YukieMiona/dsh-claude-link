@@ -487,7 +487,7 @@ describe('repository branch update', () => {
   /** The branch is still as the preview read it. */
   const unchanged: Result = { stdout: `${head}\nrefs/heads/feature/actions\n` }
   /** What comes before a rebase: the commit on the remote is in the branch, and a push of it would pass. */
-  const mayRebase: readonly Result[] = [published, { stdout: `${head}\n` }, { stdout: '' }, published, { stdout: '' }, unchanged]
+  const mayRebase: readonly Result[] = [published, { stdout: `${head}\n` }, { stdout: '' }, { stdout: '' }, published, { stdout: '' }, unchanged]
   const updateResults = (before: readonly Result[]) => [
     ...previewResults(''),
     ...previewResults(''),
@@ -566,7 +566,7 @@ describe('stopped operation resolution', () => {
   const head = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
   const remoteTip = 'a'.repeat(40)
   /** What Git says of the remote branch before the rebase goes on. */
-  const lease: readonly Result[] = [published, { stdout: `${remoteTip}\n` }, { stdout: '' }]
+  const lease: readonly Result[] = [published, { stdout: `${remoteTip}\n` }, { stdout: '' }, { stdout: '' }]
 
   async function rebaseDir(): Promise<string> {
     const gitDir = await mkdtemp(join(tmpdir(), 'dsh-claude-gitdir-'))

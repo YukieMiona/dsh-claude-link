@@ -527,7 +527,7 @@ export class RepositoryActionService {
       await this.#mustRun(git, ['fetch', 'origin', '--', base], before.root, REMOTE_TIMEOUT_MS, 'fetch-failed', 'Git could not fetch the base branch.')
       let lease: readonly string[] = []
       if (method === 'rebase') {
-        const allowed = await this.#lease(git, before.root, before.branch, await this.#remoteTip(git, before.root, before.branch))
+        const allowed = await this.#lease(git, before.root, before.branch, await this.#remoteTip(git, before.root, before.branch), `refs/remotes/origin/${base}`)
         if (allowed === undefined) throw remoteAhead()
         lease = allowed
         // Asked before the rebase: a refusal after it would leave a rewritten
@@ -646,7 +646,8 @@ export class RepositoryActionService {
     // Until a rebase ends, its branch still is what it was before.
     const rebased = operation === 'rebase' ? state.branch : undefined
     const replaces = rebased === undefined ? undefined : await this.#remoteTip(git, root, rebased)
-    const lease = rebased === undefined ? [] : await this.#lease(git, root, rebased, replaces)
+    // The detached HEAD already contains the base of the rebase.
+    const lease = rebased === undefined ? [] : await this.#lease(git, root, rebased, replaces, 'HEAD')
     // `core.editor=true` accepts the prepared message: nothing here can host an
     // editor, and a rebase that opens one would hang until the timeout.
     const continued = await this.#run(git, ['-c', 'core.editor=true', operation, '--continue'], root, REMOTE_TIMEOUT_MS)
@@ -808,23 +809,75 @@ export class RepositoryActionService {
    *  A remote commit outside the branch can be an earlier state of it, from
    *  before an amend: the reflog of the branch has it. The reflog also has a
    *  commit of another person that was pulled and then dropped. */
-  async #lease(git: string, cwd: string, branch: string, tip: string | undefined): Promise<readonly string[] | undefined> {
+  async #lease(git: string, cwd: string, branch: string, tip: string | undefined, onto: string): Promise<readonly string[] | undefined> {
     const local = `refs/heads/${branch}`
     // An object ID has no branch reflog for --force-if-includes. Without a
     // known tip, permit only creation of the remote branch.
     if (tip === undefined) return leaseOf(branch, '')
     const lease = leaseOf(branch, tip)
+    // Rebase drops merges even when the checkout still includes them.
+    if (await this.#dropsMergeWork(git, cwd, tip, onto)) return undefined
     if ((await this.#run(git, ['merge-base', '--is-ancestor', tip, local], cwd, GIT_TIMEOUT_MS)).exitCode === 0) return lease
     const states = await this.#run(git, ['log', '--walk-reflogs', '--format=^%H', local, '--'], cwd, GIT_TIMEOUT_MS)
     const unknown = await this.#run(git, ['rev-list', '--ignore-missing', '--count', '--stdin'], cwd, GIT_TIMEOUT_MS, MAX_OUTPUT_BYTES, {}, `${tip}\n^${local}\n${states.stdout}`)
     if (states.lossy || unknown.exitCode !== 0 || unknown.stdout.trim() !== '0') return undefined
-    return await this.#dropsWorkOfOthers(git, cwd, local, tip) ? undefined : lease
+    return await this.#dropsWorkOfOthers(git, cwd, local, tip, onto) ? undefined : lease
+  }
+
+  /** Compare each foreign merge with Git's automatic result. A conflict is
+   *  work even when its resolution took one parent's version unchanged. */
+  async #dropsMergeWork(git: string, cwd: string, tip: string, onto: string): Promise<boolean> {
+    const merges = await this.#run(git, ['log', '--merges', '--format=%H%x09%T%x09%P%x09%ae%x09%ce', `${onto}..${tip}`, '--'], cwd, GIT_TIMEOUT_MS)
+    if (merges.exitCode !== 0 || merges.lossy) return true
+    if (!merges.stdout) return false
+    const ident = await this.#run(git, ['var', 'GIT_COMMITTER_IDENT'], cwd, GIT_TIMEOUT_MS)
+    const me = /<([^>]+)>/u.exec(ident.stdout)?.[1]?.toLowerCase()
+    if (!me || ident.exitCode !== 0 || ident.lossy) return true
+    const input: string[] = []
+    const expected: string[] = []
+    for (const row of merges.stdout.trimEnd().split(/\r?\n/u)) {
+      const [commit, tree, parents, author, committer] = row.toLowerCase().split('\t')
+      if (!commit || !tree || !parents || !author || !committer) return true
+      if (me === author || me === committer) continue
+      const heads = parents.split(' ')
+      if (heads.length > 2) {
+        if (!await this.#simpleOctopus(git, cwd, commit, heads)) return true
+      } else {
+        input.push(`${parents}\n`)
+        expected.push(`1\0${tree}\0\0`)
+      }
+    }
+    if (!input.length) return false
+    // One process for all two-parent merges. Each clean result is 1, tree,
+    // and an empty conflict list, with NUL after each field.
+    const result = await this.#run(git, ['merge-tree', '--write-tree', '--stdin', '--no-messages'], cwd, GIT_TIMEOUT_MS, MAX_OUTPUT_BYTES, {}, input.join(''))
+    return result.exitCode !== 0 || result.lossy || result.stdout !== expected.join('')
+  }
+
+  /** Git skips octopus merges in a remerge diff. Accept only an exact union
+   *  of parent changes from a single base, including paths, modes and blobs. */
+  async #simpleOctopus(git: string, cwd: string, commit: string, parents: readonly string[]): Promise<boolean> {
+    let base: string | undefined
+    for (let i = 1; i < parents.length; i++) {
+      const common = await this.#run(git, ['merge-base', '--all', parents[i]!, ...parents.slice(0, i)], cwd, GIT_TIMEOUT_MS)
+      const oid = common.stdout.trim()
+      if (common.exitCode !== 0 || common.lossy || !/^[0-9a-f]+$/u.test(oid) || (base && base !== oid)) return false
+      base = oid
+    }
+    const diff = (heads: readonly string[]) => this.#run(git, [
+      '-c', 'core.quotePath=true', 'diff-tree', '--stdin', '--no-commit-id', '-r', '--raw', '--no-renames', '--no-abbrev',
+    ], cwd, GIT_TIMEOUT_MS, MAX_OUTPUT_BYTES, {}, heads.map(head => `${head} ${base}\n`).join(''))
+    const [parts, merged] = await Promise.all([diff(parents), diff([commit])])
+    if (parts.exitCode !== 0 || parts.lossy || merged.exitCode !== 0 || merged.lossy) return false
+    const changes = new Set(parts.stdout.split('\n'))
+    const actual = new Set(merged.stdout.split('\n'))
+    return changes.size === actual.size && [...changes].every(change => actual.has(change))
   }
 
   /** Whether `tip` has a commit of another person that `local` has no version
    *  of. An amend or a rebase keeps the author and the author date. */
-  async #dropsWorkOfOthers(git: string, cwd: string, local: string, tip: string): Promise<boolean> {
-    const list = (side: string) => this.#run(git, ['log', side, '--no-merges', '--format=%ae %at%x09%ce', `${local}...${tip}`, '--'], cwd, GIT_TIMEOUT_MS)
+  async #dropsWorkOfOthers(git: string, cwd: string, local: string, tip: string, onto: string): Promise<boolean> {
+    const list = (side: string) => this.#run(git, ['log', side, '--no-merges', '--format=%ae %at%x09%ce', `${local}...${tip}`, `^${onto}`, '--'], cwd, GIT_TIMEOUT_MS)
     const [ident, here, there] = await Promise.all([this.#run(git, ['var', 'GIT_COMMITTER_IDENT'], cwd, GIT_TIMEOUT_MS), list('--left-only'), list('--right-only')])
     if (here.exitCode !== 0 || here.lossy || there.exitCode !== 0 || there.lossy) return true
     const me = /<([^>]*)>/u.exec(ident.stdout)?.[1]?.toLowerCase()
