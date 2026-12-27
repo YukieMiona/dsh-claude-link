@@ -1322,9 +1322,10 @@ export class ClaudeSupervisor {
    *  A response without a tool call can be the last one of the turn. Claude
    *  Code can write its result before it reads a message that goes out then,
    *  and it answers that message in a turn that no DSH turn draws. So this
-   *  stays unsettled, also when the turn fails or stops: the message waits in
-   *  the inbox, and the Host takes it at the turn boundary. If a Stop hook
-   *  continues the turn, the next response decides. */
+   *  stays unsettled: the message waits in the inbox, and the Host takes it
+   *  when the turn completes. After a failure or a Stop it stays there as
+   *  pending. If a Stop hook continues the turn, the next response decides.
+   *  While the turn waits on background tasks, the result settles it. */
   responseEnd(sessionId: string): Promise<void> | undefined {
     return this.#entries.get(sessionId)?.active?.response?.promise
   }
@@ -4431,6 +4432,9 @@ export class ClaudeSupervisor {
     active.text = ''
     this.#closeTranscriptTextSegment(active)
     active.thinking = ''
+    // Claude is idle and the turn stays open: nothing else would let a held
+    // message out. Its prose is in the log now, so the message follows it.
+    if (active.phase === 'waiting-tasks') this.#endResponse(active)
   }
 
   /** The turn's accounting, recorded once the turn is actually over.
@@ -4636,7 +4640,6 @@ export class ClaudeSupervisor {
       await this.#upsertTranscriptText(active)
       if ((active.phase === 'primary' || active.phase === 'follow-up') && this.#hasRunningTasks(entry, active)) {
         active.phase = 'waiting-tasks'
-        this.#endResponse(active)
         await this.#appendSafely(active, {
           kind: 'status',
           phase: 'updated',

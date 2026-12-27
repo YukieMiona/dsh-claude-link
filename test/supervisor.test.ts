@@ -25,6 +25,7 @@ import { latestClaudeModels, resetClaudeModels } from '../src/model-catalog.ts'
 import { EMPTY_REWIND_STATE, planRewind } from '../src/rewind.ts'
 import { ClaudeSidecarRepository } from '../src/sidecar.ts'
 import { mountClaudeSteering } from '../src/steering.ts'
+import { NativeToolRows } from '../src/native-tool-rows.ts'
 import { WorkflowTranscripts } from '../src/workflow-transcripts.ts'
 import { deriveTeam } from '../src/client/team.ts'
 import { teammateTranscript } from '../src/client/conversation-sidecar.ts'
@@ -4695,6 +4696,40 @@ describe('Claude native renderer mirroring', () => {
       await new Promise(resolve => { setTimeout(resolve, 20) })
       expect(pending.map(message => message.id)).toEqual(['message-1', 'message-2'])
       expect(log()).toEqual([])
+      await runtime.dispose()
+    })
+
+    it('goes out after each answer while the turn waits on a background task', async () => {
+      const { runtime, collected, query, input, steer, pending, log } = await start()
+      /** Each answer that goes to the log, and the messages logged before it. */
+      const settled: [string, number][] = []
+      const settleProse = vi.spyOn(NativeToolRows.prototype, 'settleProse').mockImplementation(prose => {
+        settled.push([prose.map(block => block.text).join(''), log().length])
+        return true
+      })
+      const answers = async (text: string, during: () => void) => {
+        query.push(responseStarts)
+        query.push(delta(text))
+        await vi.waitFor(() => { expect(runtime.responseEnd('dsh-session-1')).toBeDefined() })
+        during()
+        query.push(responseEnds)
+        await new Promise(resolve => { setTimeout(resolve, 20) })
+        expect(pending).toHaveLength(1)
+        query.push(result(text))
+      }
+      const sent = async () => ((await input.next()).value as { message: { content: unknown } }).message.content
+      query.push({ type: 'system', subtype: 'task_started', task_id: 'task-1', description: 'server', task_type: 'local_bash', session_id: 'claude-session-1' } as unknown as SDKMessage)
+      await answers('The server runs.', () => { steer('message-1', 'How is it going?') })
+      expect(await sent()).toBe('How is it going?')
+      await answers('No errors so far.', () => { steer('message-2', 'Check the port.') })
+      expect(await sent()).toBe('Check the port.')
+      await answers('Port 8080.', () => { steer('message-3', 'Stop it.') })
+      expect(await sent()).toBe('Stop it.')
+      await vi.waitFor(() => { expect(log()).toEqual(['How is it going?', 'Check the port.', 'Stop it.']) })
+      // Each answer was logged before the message that was typed during it.
+      expect(settled).toEqual([['The server runs.', 0], ['No errors so far.', 1], ['Port 8080.', 2]])
+      settleProse.mockRestore()
+      void collected.catch(() => undefined)
       await runtime.dispose()
     })
 
