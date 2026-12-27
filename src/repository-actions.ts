@@ -488,7 +488,7 @@ export class RepositoryActionService {
     if (request.action === 'revert') return this.#revert(before, request.paths)
     if (request.action === 'push') {
       const git = await this.#git()
-      await this.#push(git, before.root, before.branch, undefined, await this.#rewrittenLease(git, before.root, before.branch, before.head))
+      await this.#push(git, before.root, before.branch, before.head, await this.#rewrittenLease(git, before.root, before.branch, before.head))
       this.#invalidate(before.root)
       return { commit: before.head, pushed: true }
     }
@@ -532,7 +532,7 @@ export class RepositoryActionService {
         lease = allowed
         // Asked before the rebase: a refusal after it would leave a rewritten
         // branch that no longer fits the commits on the remote.
-        await this.#push(git, before.root, before.branch, undefined, [...lease, '--dry-run', '--no-verify'])
+        await this.#push(git, before.root, before.branch, before.head, [...lease, '--dry-run', '--no-verify'])
       }
       // Git works on whatever is checked out now. The fetch took a while, and
       // the way back below leads to `before.head`.
@@ -552,8 +552,9 @@ export class RepositoryActionService {
       }
       const mergedHead = (await this.#mustRun(git, ['rev-parse', 'HEAD'], before.root, GIT_TIMEOUT_MS, 'merge-failed', 'The updated commit could not be verified.')).stdout.trim()
       try {
-        await this.#push(git, before.root, before.branch, method === 'rebase' ? undefined : mergedHead, lease)
+        await this.#push(git, before.root, before.branch, mergedHead, lease, method === 'rebase' ? undefined : mergedHead)
       } catch (error) {
+        if (error instanceof RepositoryActionError && (error.code === 'upstream-failed' || error.code === 'repository-changed')) throw error
         // The remote kept the commits from before the rebase. A plain push no
         // longer fits them and the base is not ahead any more, so the panel
         // would offer no way on: the branch goes back to those commits. Not
@@ -592,7 +593,7 @@ export class RepositoryActionService {
       this.#invalidate(before.root)
       if (request.action === 'commit') return { commit: oid, pushed: false }
     }
-    await this.#push(git, before.root, before.branch, oid, await this.#rewrittenLease(git, before.root, before.branch, oid))
+    await this.#push(git, before.root, before.branch, oid, await this.#rewrittenLease(git, before.root, before.branch, oid), oid)
     this.#invalidate(before.root)
     if (request.action === 'commit-push') return { commit: oid, pushed: true }
     const title = safeText(request.prTitle ?? message, 256, 'Pull request title')
@@ -659,7 +660,9 @@ export class RepositoryActionService {
       throw new RepositoryActionError('continue-failed', reason === undefined || reason.length === 0 ? `Git could not continue the ${operation}.` : reason)
     }
     const head = await this.#head(git, root)
+    if (!head) throw new RepositoryActionError('repository-unavailable', 'Git could not read the finished commit.')
     if (rebased !== undefined) {
+      if (!await this.#standsAt(git, root, rebased, head)) throw new RepositoryActionError('repository-changed', 'The branch changed after the rebase.')
       if (lease !== undefined && replaces !== undefined) this.#rewritten.set(rewrittenKey(root, rebased), { head, replaces })
       else this.#rewritten.delete(rewrittenKey(root, rebased))
     }
@@ -667,7 +670,7 @@ export class RepositoryActionService {
     const branch = await this.#run(git, ['symbolic-ref', '--quiet', 'HEAD'], root, GIT_TIMEOUT_MS)
     if (branch.exitCode !== 0 || branch.lossy) throw new RepositoryActionError('detached-head', 'The finished operation left a detached HEAD, so nothing was pushed.', head)
     if (lease === undefined) throw remoteAhead(head)
-    await this.#push(git, root, headBranch(branch.stdout), head, lease)
+    await this.#push(git, root, rebased ?? headBranch(branch.stdout), head, lease, head)
     this.#invalidate(root)
     return { commit: head, pushed: true }
   }
@@ -807,7 +810,9 @@ export class RepositoryActionService {
    *  commit of another person that was pulled and then dropped. */
   async #lease(git: string, cwd: string, branch: string, tip: string | undefined): Promise<readonly string[] | undefined> {
     const local = `refs/heads/${branch}`
-    if (tip === undefined) return ['--force-with-lease', '--force-if-includes']
+    // An object ID has no branch reflog for --force-if-includes. Without a
+    // known tip, permit only creation of the remote branch.
+    if (tip === undefined) return leaseOf(branch, '')
     const lease = leaseOf(branch, tip)
     if ((await this.#run(git, ['merge-base', '--is-ancestor', tip, local], cwd, GIT_TIMEOUT_MS)).exitCode === 0) return lease
     const states = await this.#run(git, ['log', '--walk-reflogs', '--format=^%H', local, '--'], cwd, GIT_TIMEOUT_MS)
@@ -845,23 +850,35 @@ export class RepositoryActionService {
     return grown.exitCode === 0 ? leaseOf(branch, rewritten.replaces) : []
   }
 
-  /** Pushes `branch` to the branch of its own name and nothing else, whatever
-   *  its upstream or `push.default` say. `commit` is what a failure reports as
-   *  kept; `options` come from {@link #lease}. */
-  async #push(git: string, cwd: string, branch: string, commit?: string, options: readonly string[] = []): Promise<void> {
+  /** Push only the checked commit, even if the checkout changes as Git starts.
+   *  A failed rebase can roll back that commit, so only report `kept` on failure. */
+  async #push(git: string, cwd: string, branch: string, commit: string, options: readonly string[], kept?: string): Promise<void> {
     const { remote, published } = await this.#destination(git, cwd, branch)
-    const pushed = await this.#run(git, [
-      'push', ...options, ...(published ? [] : ['--set-upstream']), remote, `refs/heads/${branch}:refs/heads/${branch}`,
-    ], cwd, REMOTE_TIMEOUT_MS)
+    const dryRun = options.includes('--dry-run')
+    // An empty source asks Git to delete the remote branch.
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit) || (!dryRun && !await this.#standsAt(git, cwd, branch, commit))) {
+      throw new RepositoryActionError('repository-changed', 'The checkout changed before the push. Refresh the commit panel.', kept)
+    }
+    const ref = `refs/heads/${branch}`
+    const pushed = await this.#run(git, ['push', ...options, remote, `${commit}:${ref}`], cwd, REMOTE_TIMEOUT_MS)
     if (pushed.exitCode === 0) {
-      if (!options.includes('--dry-run')) this.#rewritten.delete(rewrittenKey(cwd, branch))
+      if (dryRun) return
+      this.#rewritten.delete(rewrittenKey(cwd, branch))
+      if (!published) {
+        // With an object ID, push -u sets nothing. A single-branch clone can
+        // lack the remote-tracking ref that branch --set-upstream-to needs.
+        for (const [key, value] of [['remote', remote], ['merge', ref]] as const) {
+          await this.#mustRun(git, ['config', '--local', '--replace-all', `branch.${branch}.${key}`, value], cwd, GIT_TIMEOUT_MS,
+            'upstream-failed', 'Git pushed the commit but could not set the upstream branch.')
+        }
+      }
       return
     }
     // Git's two answers to a lease that does not hold; it does not translate them.
     if (/\((?:stale info|remote ref updated since checkout)\)/u.test(pushed.stderr)) {
-      throw remoteAhead(commit)
+      throw remoteAhead(kept)
     }
-    throw new RepositoryActionError('push-failed', pushFailure(pushed.stderr), commit)
+    throw new RepositoryActionError('push-failed', pushFailure(pushed.stderr), kept)
   }
 
   async #mustRun(executable: string, args: readonly string[], cwd: string, timeoutMs: number, code: string, message: string): Promise<CommandResult> {

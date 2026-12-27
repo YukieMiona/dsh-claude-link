@@ -34,9 +34,10 @@ async function commit(cwd: string, file: string, subject: string): Promise<strin
   return tip(cwd, 'HEAD')
 }
 
-function runtime() {
+function runtime(before?: (args: readonly string[]) => void) {
   const spawn = (spec: SubprocessSpawnSpec): SubprocessHandle => {
     const [command = '', ...args] = spec.argv
+    if (command === 'git') before?.(args)
     let stdout = ''
     let stderr = ''
     const done = command === 'gh'
@@ -294,6 +295,45 @@ describe('continue a stopped rebase and push', { timeout: 30_000 }, () => {
     expect(subjects(origin, 'feature')).toEqual([...action === 'push' ? [] : ['more'], 'my work', 'main moves', 'base'])
   })
 
+  it('pushes the checked commit if the branch moves as the deferred push starts', async () => {
+    await stoppedRebase()
+    const moved = tip(origin, 'feature~1')
+    const service = new RepositoryActionService(runtime(args => {
+      if (args[0] === 'push') git(mine, 'reset', '-q', '--hard', moved)
+    }), async () => 'claude')
+    const { commit } = await act(mine, { action: 'resolve-continue' }, service)
+    await expect(act(mine, { action: 'push' }, service)).resolves.toMatchObject({ commit, pushed: true })
+    expect(tip(mine, 'feature')).toBe(moved)
+    expect(tip(origin, 'feature')).toBe(commit)
+  })
+
+  it('refuses a push when the continued commit cannot be read', async () => {
+    await stoppedRebase()
+    const before = tip(origin, 'feature')
+    const real = runtime()
+    const service = new RepositoryActionService({
+      ...real,
+      spawn: spec => spec.argv[1] === 'rev-parse' && spec.argv[2] === 'HEAD'
+        ? real.spawn({ ...spec, argv: ['git', 'rev-parse', '--verify', 'refs/heads/no-such-branch'] })
+        : real.spawn(spec),
+    }, async () => 'claude')
+    await expect(act(mine, { action: 'resolve-continue', push: true }, service)).rejects.toMatchObject({ code: 'repository-unavailable' })
+    expect(tip(origin, 'feature')).toBe(before)
+  })
+
+  it('refuses a deferred push if the checkout changes during the lease check', async () => {
+    await stoppedRebase()
+    const before = tip(origin, 'feature')
+    let retry = false
+    const service = new RepositoryActionService(runtime(args => {
+      if (retry && args[0] === 'merge-base') git(mine, 'reset', '-q', '--hard', 'main')
+    }), async () => 'claude')
+    await act(mine, { action: 'resolve-continue' }, service)
+    retry = true
+    await expect(act(mine, { action: 'push' }, service)).rejects.toMatchObject({ code: 'repository-changed' })
+    expect(tip(origin, 'feature')).toBe(before)
+  })
+
   it('takes the branch with a later push when the rebase was continued without one', async () => {
     await stoppedRebase()
     const service = new RepositoryActionService(runtime(), async () => 'claude')
@@ -450,10 +490,10 @@ describe('a push that fails', { timeout: 30_000 }, () => {
 
   it('says that the remote refused the branch', async () => {
     await feature()
-    await commit(mine, 'more.txt', 'more work')
+    const oid = await commit(mine, 'more.txt', 'more work')
     await hook(join(origin, 'hooks', 'pre-receive'), 'echo "no pushes today" >&2')
     await expect(act(mine, { action: 'push' })).rejects.toMatchObject({
-      code: 'push-failed', message: '! [remote rejected] feature -> feature (pre-receive hook declined)',
+      code: 'push-failed', message: `! [remote rejected] ${oid} -> feature (pre-receive hook declined)`,
     })
   })
 
