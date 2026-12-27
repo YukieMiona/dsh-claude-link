@@ -1907,9 +1907,14 @@ export class ClaudeSupervisor {
     }
   }
 
-  /** The title of the DSH session that Claude Code knows under `name`. */
+  /** The title of the DSH session that Claude Code knows under `name`. A reply
+   *  names its target by the socket of the target's CLI, `uds:<dir>/<pid>.sock`. */
   #titleOf(name: string): string | undefined {
-    const agent = this.#resolveAgent(name)
+    const pid = /^uds:.*\/(\d+)\.sock$/u.exec(name)?.[1]
+    const sessionId = pid === undefined ? name : [...this.#entries.values()].find(({ process }) => (
+      process instanceof KeeperClaudeProcess && readKeeperInfo(process.dir)?.claudePid === Number(pid)
+    ))?.sessionId
+    const agent = sessionId === undefined ? undefined : this.#resolveAgent(sessionId)
     return agent === undefined ? undefined : sessionTitle(agent.session.snapshotEvents())
   }
 
