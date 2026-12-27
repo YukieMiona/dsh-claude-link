@@ -703,6 +703,45 @@ describe('sweep of generated branches', { timeout: 30_000 }, () => {
     expect(tip(mine, branch)).toBe(saved)
   })
 
+  it('keeps a commit made while sessions are archived', async () => {
+    const service = setup()
+    const { path, branch } = await service.setup(mine, 'main', true)
+    await rm(path, { recursive: true, force: true })
+    const added = git(mine, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'during archive')
+    await service.cleanupOrphans([], async () => { git(mine, 'update-ref', `refs/heads/${branch}`, added) })
+    expect(branches(mine)).toContain(branch)
+    expect(tip(mine, branch)).toBe(added)
+  })
+
+  it.each(['advance', 'checkout', 'remove copy'])('preserves the branch on a last-moment change: %s', async change => {
+    let intervene: (() => void) | undefined
+    const service = setup(runtime(args => {
+      if (args[0] === 'update-ref' || (args[0] === 'branch' && args[1] === '-D')) intervene?.()
+    }))
+    const { path, branch } = await service.setup(mine, 'main', true)
+    const saved = await commit(path, 'work.txt', 'on a tag')
+    git(mine, 'tag', '-a', 'saved', '-m', 'copy', saved)
+    const added = git(mine, 'commit-tree', `${saved}^{tree}`, '-p', saved, '-m', 'during deletion')
+    intervene = () => {
+      intervene = undefined
+      if (change === 'advance') git(mine, 'update-ref', `refs/heads/${branch}`, added)
+      else if (change === 'checkout') git(mine, 'worktree', 'add', '-q', join(home, 'new'), branch)
+      else git(mine, 'tag', '-d', 'saved')
+    }
+    await service.cleanupOrphans([])
+    expect(intervene).toBeUndefined()
+    expect(branches(mine)).toContain(branch)
+    expect(tip(mine, branch)).toBe(change === 'advance' ? added : saved)
+  })
+
+  it('keeps a branch that another worktree checks out during archival', async () => {
+    const service = setup()
+    const { branch } = await service.setup(mine, 'main', true)
+    await service.cleanupOrphans([], async () => { git(mine, 'worktree', 'add', '-q', join(home, 'new'), branch) })
+    expect(tip(join(home, 'new'), 'HEAD')).toBe(tip(mine, 'main'))
+    expect(branches(mine)).toContain(branch)
+  })
+
   it('keeps the last branch when two leases share a commit', async () => {
     const service = setup()
     const first = await service.setup(mine, 'main', true)

@@ -159,6 +159,9 @@ describe('repository setup service', () => {
 
   it('creates, binds, and removes a clean plugin-owned worktree and its generated branch', async () => {
     const { root, leasePath, worktreeRoot } = await roots()
+    const oid = 'a'.repeat(40)
+    const copies = { stdout: '' }
+    const vacant = { stdout: `worktree ${root}\nHEAD ${oid}\nbranch refs/heads/main\n` }
     const fake = runtime([
       { stdout: `${root}\n` },
       { stdout: '# branch.head main\n' },
@@ -168,11 +171,11 @@ describe('repository setup service', () => {
       { stdout: '' },
       { stdout: '' },
       { stdout: '' },
-      { stdout: '' },
-      { stdout: '' },
+      { stdout: oid }, copies, vacant, { stdout: '' }, vacant,
     ])
     const service = new RepositorySetupService(fake, { leasePath, worktreeRoot, cleanupGraceMs: 0 })
     const result = await service.setup(root, 'main', true)
+    copies.stdout = `refs/heads/${result.branch} ${oid}\nrefs/heads/main ${oid}\n`
     expect(result).toMatchObject({ mode: 'worktree', root, branch: expect.stringMatching(/^claude\/main-/), leaseId: expect.any(String) })
     expect(result.path.startsWith(worktreeRoot)).toBe(true)
     await mkdir(result.path, { recursive: true })
@@ -195,7 +198,10 @@ describe('repository setup service', () => {
     // No upstream reported, so the local branch stays the base.
     expect(worktreeAdd?.at(-1)).toBe('refs/heads/main')
     expect(fake.spawn.mock.calls[7]?.[0].argv).toEqual(['/bin/git', 'worktree', 'remove', '--force', '--', result.path])
-    expect(fake.spawn.mock.calls[9]?.[0].argv).toEqual(['/bin/git', 'branch', '-D', '--', result.branch])
+    expect(fake.spawn.mock.calls[11]?.[0]).toMatchObject({
+      argv: ['/bin/git', 'update-ref', '--no-deref', '--stdin'],
+      stdio: { stdin: { data: `verify refs/heads/main ${oid}\ndelete refs/heads/${result.branch} ${oid}\n` } },
+    })
   })
 
   // The Host groups a Session only under a Workspace whose path equals its cwd,
