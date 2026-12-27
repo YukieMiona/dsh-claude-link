@@ -4591,7 +4591,7 @@ describe('Claude native renderer mirroring', () => {
     const responseEnds = frame({ type: 'message_delta', delta: {}, usage: { output_tokens: 3 } })
     const read = (uuid: string | undefined) => ({ type: 'command_lifecycle', command_uuid: uuid, state: 'started', session_id: 'claude-session-1' }) as unknown as SDKMessage
     /** Runs one turn with the steering bridge on its agent. */
-    const start = async () => {
+    const start = async (proxiedTools?: Set<string>) => {
       const transport = factory()
       const owner = fakeAgent()
       const runtime = nativeRows(transport.create)
@@ -4609,7 +4609,8 @@ describe('Claude native renderer mirroring', () => {
       let inserted: ((payload: object) => void) | undefined
       mountClaudeSteering({ on: (_event: string, listener: (payload: object) => void) => { inserted = listener; return () => undefined } } as never,
         runtime, { imageLimits: {} } as never, () => true, message => { throw new Error(message) })
-      const collected = collect(await runtime.runTurn({ agent: owner.agent, prompt: 'write the report' }))
+      const output = await runtime.runTurn({ agent: owner.agent, prompt: 'write the report', ...(proxiedTools === undefined ? {} : { proxiedTools }) })
+      const collected = proxiedTools === undefined ? collect(output) : Promise.resolve([])
       const query = transport.queries[0]!
       const input = query.input[Symbol.asyncIterator]()
       await input.next()
@@ -4624,49 +4625,76 @@ describe('Claude native renderer mirroring', () => {
         const message = (event.type === 'user/message' ? event.data : event.data.message) as { content?: { type: string; text?: string }[] } | undefined
         return ['user/message', 'assistant/message'].includes(event.type) && message?.content?.[0]?.type === 'text' ? [message.content[0].text] : []
       })
-      return { runtime, collected, query, input, steer, pending, log }
+      return { runtime, collected, query, input, steer, pending, log, output, agent: owner.agent }
     }
 
-    it('stands after the text that Claude was writing and before its answer', async () => {
+    const callStarts = frame({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tool-1', name: 'Bash', input: {} } })
+
+    it('stands after the text and the call that Claude was writing', async () => {
       const { runtime, collected, query, input, steer, pending, log } = await start()
       query.push(responseStarts)
-      query.push(delta('The report has two '))
+      query.push(delta('Listing '))
       await vi.waitFor(() => { expect(runtime.responseEnd('dsh-session-1')).toBeDefined() })
-      steer('message-1', 'Add a summary.')
+      steer('message-1', 'Skip the tests.')
       steer('message-2', 'Keep it short.')
       await new Promise(resolve => { setTimeout(resolve, 20) })
       expect(pending.map(message => message.id)).toEqual(['message-1', 'message-2'])
-      query.push(delta('parts.'))
+      query.push(delta('first.'))
+      query.push(callStarts)
+      query.push(toolCallMessage)
       query.push(responseEnds)
       const sent = [(await input.next()).value, (await input.next()).value] as { uuid?: string; message: { content: unknown } }[]
-      expect(sent.map(prompt => prompt.message.content)).toEqual(['Add a summary.', 'Keep it short.'])
-      await vi.waitFor(() => { expect(log()).toEqual(['The report has two parts.', 'Add a summary.', 'Keep it short.']) })
+      expect(sent.map(prompt => prompt.message.content)).toEqual(['Skip the tests.', 'Keep it short.'])
+      await vi.waitFor(() => { expect(log()).toEqual(['Listing first.', 'Skip the tests.', 'Keep it short.']) })
       expect(pending).toEqual([])
+      // The tool still runs: a message goes out at once.
+      steer('message-3', 'Use the cache.')
+      expect(((await input.next()).value as { message: { content: unknown } }).message.content).toBe('Use the cache.')
 
+      query.push(toolResultMessage)
       for (const prompt of sent) query.push(read(prompt.uuid))
       query.push(responseStarts)
-      query.push(delta('Here is the summary.'))
+      query.push(delta('Done.'))
       query.push(responseEnds)
-      query.push(result('Here is the summary.'))
-      const events = await collected
-      expect(events).toContainEqual({ type: 'blocks', blocks: [{ type: 'text', text: 'Here is the summary.' }] })
-      expect(log()).toEqual(['The report has two parts.', 'Add a summary.', 'Keep it short.'])
+      query.push(result('Done.'))
+      expect(await collected).toContainEqual({ type: 'blocks', blocks: [{ type: 'text', text: 'Done.' }] })
       await runtime.dispose()
     })
 
-    it('goes to Claude at once while a tool runs', async () => {
-      const { runtime, collected, query, input, steer, log } = await start()
+    it('waits until the Host has the proxied call in its log', async () => {
+      const { runtime, query, steer, pending, output, agent } = await start(new Set(['Bash']))
       query.push(responseStarts)
       query.push(delta('Listing first.'))
+      query.push(callStarts)
       query.push(toolCallMessage)
-      query.push(responseEnds)
-      await vi.waitFor(() => { expect(log()).toEqual(['Listing first.']); expect(runtime.responseEnd('dsh-session-1')).toBeUndefined() })
+      await vi.waitFor(() => { expect(runtime.responseEnd('dsh-session-1')).toBeDefined() })
       steer('message-1', 'Skip the tests.')
-      expect(((await input.next()).value as { message: { content: unknown } }).message.content).toBe('Skip the tests.')
-      await vi.waitFor(() => { expect(log()).toEqual(['Listing first.', 'Skip the tests.']) })
+      query.push(responseEnds)
       query.push(toolResultMessage)
-      query.push(result('done'))
-      await collected
+      const iterator = output[Symbol.asyncIterator]()
+      while ((await iterator.next()).value?.type !== 'tool-calls') { /* The Host draws the prose before the call. */ }
+      await new Promise(resolve => { setTimeout(resolve, 20) })
+      expect(pending).toHaveLength(1)
+      await runtime.proxyResult(agent, output, 'tool-1', new AbortController().signal)
+      await vi.waitFor(() => { expect(pending).toEqual([]) })
+      await runtime.dispose()
+    })
+
+    it('leaves a message sent during the last answer to the Host', async () => {
+      const { runtime, collected, query, steer, pending, log } = await start()
+      query.push(responseStarts)
+      query.push(delta('The report is '))
+      await vi.waitFor(() => { expect(runtime.responseEnd('dsh-session-1')).toBeDefined() })
+      steer('message-1', 'Add a summary.')
+      query.push(delta('ready.'))
+      query.push(responseEnds)
+      await new Promise(resolve => { setTimeout(resolve, 20) })
+      steer('message-2', 'Keep it short.')
+      query.push(result('The report is ready.'))
+      expect(await collected).toContainEqual({ type: 'blocks', blocks: [{ type: 'text', text: 'The report is ready.' }] })
+      await new Promise(resolve => { setTimeout(resolve, 20) })
+      expect(pending.map(message => message.id)).toEqual(['message-1', 'message-2'])
+      expect(log()).toEqual([])
       await runtime.dispose()
     })
 

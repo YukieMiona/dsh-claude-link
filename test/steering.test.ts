@@ -40,6 +40,7 @@ function fakeAgent(pending: UserMessage[]) {
 function mount(
   supervisor: { canSteer: () => boolean; deliverSteering: () => 'delivered' | 'unavailable' | 'next-turn' },
   native = false,
+  readImage: (ref: { bytes: number }) => Promise<unknown> = vi.fn(),
 ) {
   let listener: InboxListener | undefined
   const warnings: string[] = []
@@ -52,13 +53,13 @@ function mount(
     },
   }
   const attachments = {
-    imageLimits: { maxImagesPerMessage: 4, maxImageBytes: 1_000, maxTotalImageBytes: 4_000 },
-    readImage: vi.fn(),
+    imageLimits: { maxImagesPerMessage: 4, maxImageBytes: 1_000, maxTotalImageBytes: 4_000, maxMessageImageBytes: 4_000, maxImagePixels: 1_000_000, mediaTypes: ['image/png'] },
+    readImage,
     fileHostPath: vi.fn(() => '/var/attachments/file'),
   }
   const dispose = mountClaudeSteering(
     ctx as never,
-    { turnPrepared: () => undefined, responseEnd: () => undefined, settleBeforeMessage: () => undefined, ...supervisor } as never,
+    { turnPrepared: () => undefined, responseEnd: () => undefined, ...supervisor } as never,
     attachments as never,
     () => native,
     message => { warnings.push(message) },
@@ -186,7 +187,7 @@ describe('steering bridge', () => {
     const warnings: string[] = []
     mountClaudeSteering(
       { on: (_event: string, handler: typeof listener) => { listener = handler; return () => {} } } as never,
-      { canSteer: () => true, turnPrepared: () => undefined, responseEnd: () => undefined, settleBeforeMessage: () => undefined, deliverSteering } as never,
+      { canSteer: () => true, turnPrepared: () => undefined, responseEnd: () => undefined, deliverSteering } as never,
       { imageLimits: { maxImagesPerMessage: 4 }, readImage: vi.fn(), fileHostPath: vi.fn() } as never,
       () => false,
       message => { warnings.push(message) },
@@ -243,12 +244,11 @@ describe('steering bridge', () => {
 
     it('keeps a message pending until the response ends, then delivers and records it once', async () => {
       const response = writing()
-      const order: string[] = []
-      const deliverSteering = vi.fn(() => { order.push('delivered'); return 'delivered' as const })
+      const deliverSteering = vi.fn(() => 'delivered' as const)
       const pending = [userMessage('first', 'message-1'), userMessage('second', 'message-2')]
       const agent = fakeAgent(pending)
       const { insert } = mount({
-        canSteer: () => true, deliverSteering, responseEnd: response.responseEnd, settleBeforeMessage: () => { order.push('settled') },
+        canSteer: () => true, deliverSteering, responseEnd: response.responseEnd,
       } as never, true)
       for (const message of [...pending]) insert({ agent, message })
       await settle()
@@ -259,8 +259,28 @@ describe('steering bridge', () => {
       await settle()
       expect(deliverSteering.mock.calls.map(call => (call as unknown[])[1])).toEqual(['first', 'second'])
       expect(agent.session.append.mock.calls.map(call => (call[1] as UserMessage).id)).toEqual(['message-1', 'message-2'])
-      expect(order.indexOf('settled')).toBeGreaterThan(-1)
       expect(pending).toEqual([])
+    })
+
+    it('keeps the order when the image of the first message takes time to read', async () => {
+      const response = writing()
+      const image = { attachmentId: 'sha256:test-image', mediaType: 'image/png', bytes: 3, width: 1, height: 1 }
+      let read: () => void = () => undefined
+      const readImage = (ref: { bytes: number }) => new Promise(resolve => { read = () => { resolve({ ref, data: Uint8Array.from([1, 2, 3]) }) } })
+      const deliverSteering = vi.fn(() => 'delivered' as const)
+      const first = { ...userMessage('', 'message-1'), content: [{ type: 'image', attachment: image }] } as unknown as UserMessage
+      const pending = [first, userMessage('and make it blue', 'message-2')]
+      const agent = fakeAgent(pending)
+      const { insert, warnings } = mount({ canSteer: () => true, deliverSteering, responseEnd: response.responseEnd } as never, true, readImage)
+      for (const message of [...pending]) insert({ agent, message })
+      response.end()
+      await settle()
+      expect(warnings).toEqual([])
+      expect(deliverSteering).not.toHaveBeenCalled()
+      expect(pending.map(message => message.id)).toEqual(['message-2'])
+      read()
+      await settle()
+      expect(agent.session.append.mock.calls.map(call => (call[1] as UserMessage).id)).toEqual(['message-1', 'message-2'])
     })
 
     it('waits again when the next response already started', async () => {

@@ -39,7 +39,7 @@ function joinsRunningTurn(message: { readonly role: string; readonly source?: { 
  */
 export function mountClaudeSteering(
   ctx: Context,
-  supervisor: SteeringTarget & Pick<ClaudeSupervisor, 'turnPrepared' | 'responseEnd' | 'settleBeforeMessage'>,
+  supervisor: SteeringTarget & Pick<ClaudeSupervisor, 'turnPrepared' | 'responseEnd'>,
   attachments: AttachmentStore,
   /** Whether DSH draws this session itself; the plugin transcript is not drawn
    *  then, so the steered message needs a node on DSH’s own surface. */
@@ -52,12 +52,11 @@ export function mountClaudeSteering(
    *  The Host logs a message when its driver claims it out of the inbox, and
    *  this bridge claims it instead, so nothing else will. The plugin transcript
    *  draws its own row where the message arrived, which is where the reader
-   *  typed it. On DSH's surface the prose before the message is logged first,
-   *  and what Claude writes after it follows. */
+   *  typed it. On DSH's surface the message is logged after the prose and
+   *  the calls that Claude wrote before it read the message. */
   const record = async (agent: Agent, message: UserMessage): Promise<void> => {
     try {
       if (!await nativeRenderer()) return
-      supervisor.settleBeforeMessage(agent.id as string)
       agent.session.append('user/message', message, { surfaceOp: 'append' })
     } catch (error) {
       onError(`dsh-claude: steered message was delivered but not recorded for ${agent.id as string}: ${error instanceof Error ? error.message : String(error)}`)
@@ -117,16 +116,27 @@ export function mountClaudeSteering(
     && supervisor.canSteer(agent.id as string)
     && agent.inbox.nextStep.some(pending => pending.id === message.id)
 
+  /** The message that is on its way to Claude, for each agent. */
+  const delivering = new WeakMap<Agent, Promise<void>>()
+
   const steer = async (agent: Agent, message: UserMessage): Promise<void> => {
     // A session with no running Claude turn is left alone: `deliverSteering`
     // would refuse it anyway, and taking it out of the inbox would strand it.
     if (!steerable(agent, message)) return
     // Claude reads it after the response it writes now. Until then it waits in
     // the inbox, where DSH shows it as pending, and a Stop, a restart, an edit
-    // or a delete finds it.
-    for (let end = supervisor.responseEnd(agent.id as string); end !== undefined; end = supervisor.responseEnd(agent.id as string)) await end
+    // or a delete finds it. One message goes out at a time: reading an image
+    // takes longer than text, and the text after it would overtake it.
+    for (;;) {
+      const busy = supervisor.responseEnd(agent.id as string) ?? delivering.get(agent)
+      if (busy === undefined) break
+      await busy
+    }
     const pending = agent.inbox.nextStep.find(item => item.id === message.id)
-    if (pending !== undefined && steerable(agent, pending)) await deliver(agent, pending)
+    if (pending === undefined || !steerable(agent, pending)) return
+    const delivery = deliver(agent, pending).finally(() => { delivering.delete(agent) })
+    delivering.set(agent, delivery)
+    await delivery
   }
 
   return ctx.on('agent/inbox/inserted', ({ agent, message }) => {

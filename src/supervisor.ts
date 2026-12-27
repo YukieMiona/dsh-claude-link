@@ -473,7 +473,7 @@ interface ActiveTurn {
    *  for a turn that a /goal kept from ending. */
   unreadSteered: Set<string>
   /** Native rows: the response that Claude writes now (`responseEnd`). */
-  response?: { readonly promise: Promise<void>; readonly end: () => void }
+  response?: { readonly promise: Promise<void>; readonly end: () => void; calls: boolean }
   deferredForGateway?: Set<string>
   /** `preparing`: DSH shows the turn, but it gave Claude nothing yet and draws
    *  nothing that Claude does (`claudeWorks`). The prompt goes out seconds
@@ -1311,25 +1311,22 @@ export class ClaudeSupervisor {
     return this.#turnAdmissions.find(admission => (admission.request.agent.id as string) === sessionId)?.completion
   }
 
-  /** Settles once the response that Claude writes now is complete and its
-   *  prose has its place in the log. Undefined when Claude writes none.
+  /** Settles when Claude can read a message that joins the turn: the response
+   *  it writes now called tools, and its prose and calls are in the log.
+   *  Undefined when a message can go out at once.
    *
    *  Claude Code reads a steered message between two requests. A message
    *  recorded while a response still streams stood above that response, which
-   *  is logged at its end, and read as the question it answers. A turn that
-   *  ends or fails first leaves it unsettled: its process takes no more input,
-   *  and the message stays in the inbox for the Host. */
+   *  is logged at its end, and read as the question it answers.
+   *
+   *  A response without a tool call can be the last one of the turn. Claude
+   *  Code can write its result before it reads a message that goes out then,
+   *  and it answers that message in a turn that no DSH turn draws. So this
+   *  stays unsettled, also when the turn fails or stops: the message waits in
+   *  the inbox, and the Host takes it at the turn boundary. If a Stop hook
+   *  continues the turn, the next response decides. */
   responseEnd(sessionId: string): Promise<void> | undefined {
     return this.#entries.get(sessionId)?.active?.response?.promise
-  }
-
-  /** Log the prose before a message that joins the turn now. */
-  settleBeforeMessage(sessionId: string): void {
-    const active = this.#entries.get(sessionId)?.active
-    if (active?.rows === undefined || active.segment.length === 0 || !active.rows.settleProse(active.segment)) return
-    active.segment.length = 0
-    if (active.request !== undefined) active.request.kept = true
-    this.#liveReset(active)
   }
 
   #startResponse(active: ActiveTurn): void {
@@ -1337,7 +1334,7 @@ export class ClaudeSupervisor {
     const earlier = active.response
     let end: () => void = () => undefined
     const promise = new Promise<void>(resolve => { end = resolve })
-    active.response = { promise, end }
+    active.response = { promise, end, calls: false }
     earlier?.end()
   }
 
@@ -3926,6 +3923,7 @@ export class ClaudeSupervisor {
         } else if (message.phase === 'token') {
           if (active.handoff) active.handoff.timing.firstBlockMs ??= performance.now() - active.handoff.submitted
           active.requestOutputAt ??= Date.now()
+          if (message.blockType === 'tool_use' && active.response !== undefined) active.response.calls = true
           if (!active.outputStarted) {
             active.outputStarted = true
             active.output.push({ type: 'output-started', kind: outputKind(message.blockType) })
@@ -3933,12 +3931,11 @@ export class ClaudeSupervisor {
         } else {
           // The response is complete: its proxied calls go out as one step.
           active.steps?.endMessage()
-          const drawing = active.steps?.drawing()
-          if (drawing === undefined) {
-            this.#endResponse(active)
-          } else {
-            const response = active.response
-            void drawing.then(() => { if (active.response === response) this.#endResponse(active) })
+          const response = active.response
+          if (response?.calls === true) {
+            const drawing = active.steps?.drawing()
+            if (drawing === undefined) this.#endResponse(active)
+            else void drawing.then(() => { if (active.response === response) this.#endResponse(active) })
           }
           const outputTokens = message.outputTokens ?? 0
           if (active.requestOutputAt !== undefined && outputTokens > 0) {
