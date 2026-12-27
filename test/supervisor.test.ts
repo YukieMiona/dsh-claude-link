@@ -6288,10 +6288,13 @@ describe('Claude native steps: Host log', () => {
     turn.query.push(call('msg-1', 'command', 'Bash', { command: 'ls' }))
     turn.query.push(call('msg-1', 'lookup', 'mcp__docs__lookup'))
     turn.query.push({ type: 'stream_event', event: { type: 'message_delta', delta: {}, usage: { output_tokens: 3 } } } as unknown as SDKMessage)
-    await turn.runStep(1, undefined, 'command')
-    // The pump reads this one before the Host starts the next step.
-    turn.query.push(call('msg-2', 'next', 'mcp__docs__lookup'))
+    // The pump waits for the next message when the Host ends the step.
+    const settle = () => new Promise(resolve => { setTimeout(resolve, 20) })
     await vi.waitFor(() => { expect(turn.query.queued(() => true)).toBe(false) })
+    await settle()
+    await turn.runStep(1, undefined, 'command')
+    turn.query.push(call('msg-2', 'next', 'mcp__docs__lookup'))
+    await settle()
     turn.startStep(2)
     turn.query.push(answer('next', 'found'))
     await turn.finish(2)
