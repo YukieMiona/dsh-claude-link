@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest'
 import type {
   Options as ClaudeOptions,
   ModelInfo,
@@ -4707,6 +4707,7 @@ describe('Claude native renderer mirroring', () => {
         settled.push([prose.map(block => block.text).join(''), log().length])
         return true
       })
+      onTestFinished(() => { settleProse.mockRestore() })
       const answers = async (text: string, during: () => void) => {
         query.push(responseStarts)
         query.push(delta(text))
@@ -4718,7 +4719,7 @@ describe('Claude native renderer mirroring', () => {
         query.push(result(text))
       }
       const sent = async () => ((await input.next()).value as { message: { content: unknown } }).message.content
-      query.push({ type: 'system', subtype: 'task_started', task_id: 'task-1', description: 'server', task_type: 'local_bash', session_id: 'claude-session-1' } as unknown as SDKMessage)
+      query.push({ type: 'system', subtype: 'task_started', task_id: 'task-1', description: 'server', task_type: 'local_bash', is_backgrounded: true, session_id: 'claude-session-1' } as unknown as SDKMessage)
       await answers('The server runs.', () => { steer('message-1', 'How is it going?') })
       expect(await sent()).toBe('How is it going?')
       await answers('No errors so far.', () => { steer('message-2', 'Check the port.') })
@@ -4728,7 +4729,6 @@ describe('Claude native renderer mirroring', () => {
       await vi.waitFor(() => { expect(log()).toEqual(['How is it going?', 'Check the port.', 'Stop it.']) })
       // Each answer was logged before the message that was typed during it.
       expect(settled).toEqual([['The server runs.', 0], ['No errors so far.', 1], ['Port 8080.', 2]])
-      settleProse.mockRestore()
       void collected.catch(() => undefined)
       await runtime.dispose()
     })
