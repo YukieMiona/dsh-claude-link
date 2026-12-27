@@ -12,6 +12,7 @@ import type { ReviewComment } from '../src/review-comments.ts'
 import { turnInputs } from '../src/prompt-sources.ts'
 import { REATTACHED_TURN_LABEL } from '../src/turn-labels.ts'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { peerTurnSource } from '../src/prompt-sources.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -1213,6 +1214,15 @@ describe('inputs handed to the supervisor (resume redesign, S2, S3, S9, S12)', (
     await run(adapter, [user('q'), answer('a'), user(REATTACHED_TURN_LABEL), user('next')])
     expect(calls).toHaveLength(1)
     expect(sentPrompt(calls[0]!)).toBe('next')
+  })
+
+  it('never hands over the message of another session, which Claude has already', async () => {
+    // Also as the only input: a Host restart forgets which turn it opened.
+    const label = { ...user('Reviews: delete the branch'), id: 'f-1', source: peerTurnSource('session-2') }
+    const { adapter, calls } = inputSupervisor()
+    await run(adapter, [user('q'), answer('a'), label])
+    await run(adapter, [user('q'), answer('a'), label, { ...user('next'), id: 'm-1' }])
+    expect(calls.map(partsOf)).toEqual([[], [{ id: 'm-1', autoResume: undefined }]])
   })
 
   it('hands every input with its DSH id to the supervisor and gives no ready prompt', async () => {

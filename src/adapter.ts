@@ -174,7 +174,6 @@ export function livePieces(text: string): string[] {
 function staleTurnLabel(inputs: GenerateOptions['messages'], at: number): boolean {
   const message = inputs[at]!
   if (at === inputs.length - 1 || message.role !== 'user') return false
-  if (isPeerTurnMessage(message)) return true
   const text = message.content
     .map(block => (block.type === 'text' ? block.text : ''))
     .join('')
@@ -546,7 +545,9 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       // supervisor label is never input.
       const inputs = turnInputs(options.messages)
       for (const [at, message] of inputs.entries()) {
-        if (staleTurnLabel(inputs, at)) continue
+        // Claude has the message of another session already, also after a
+        // restart that forgot which turn this label was for.
+        if (isPeerTurnMessage(message) || staleTurnLabel(inputs, at)) continue
         parts.push({
           ...(typeof message.id === 'string' ? { id: message.id } : {}),
           ...(isAutoResumeMessage(message) ? { autoResume: true as const } : {}),

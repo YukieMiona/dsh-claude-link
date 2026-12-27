@@ -955,6 +955,8 @@ function pluginDrawnUnderNative(activity: ClaudeActivityInput, rows: NativeToolR
   return ((activity.kind === 'tool-call' || activity.kind === 'tool-result') && !drew)
     || (activity.kind === 'permission' && activity.toolUseId !== undefined && !permissionDrawn)
     || (activity.kind === 'subagent' && activity.parentToolUseId !== undefined)
+    // The Host never gets a message that Claude Code received by itself.
+    || (activity.kind === 'steering' && activity.title === PEER_MESSAGE_TITLE)
 }
 
 /** The row a plugin-drawn activity shows as, for row records: the same rows
@@ -3446,6 +3448,8 @@ export class ClaudeSupervisor {
         else void entry.process.startProxy().then(proxy => { if (proxy !== undefined) regionWatch.startedWith(proxy ?? undefined) })
       }
     }
+    const conversation = this.#conversationOf(entry)
+    if (conversation !== undefined) void this.#peerMessages.follow(conversation, true)
     entry.pump = this.#runDetached(() => this.#pump(entry))
     entry.sdkInitialization = withTimeout(
       entry.query.initializationResult(),
@@ -3539,7 +3543,7 @@ export class ClaudeSupervisor {
       entry.namesPrompts = message.namesPrompts
       if (message.model !== undefined) entry.reportedModel = message.model
       entry.claudeSessionId = message.sessionId
-      if (firstInitialization) void this.#peerMessages.follow(message.sessionId, true)
+      void this.#peerMessages.follow(message.sessionId)
       // A CLI without prompt lifecycle frames sends system/init as each turn
       // starts: the prompts the open turn wrote are in the session now. A CLI
       // with them acknowledges each prompt by its own frame (below). Before

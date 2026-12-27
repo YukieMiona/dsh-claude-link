@@ -1073,7 +1073,8 @@ describe('messages from other Claude sessions', () => {
     expect(h.followups[0]!.text).toBe('Reviews:\nThe build is green.')
     expect(h.sources).toEqual([{ kind: 'agent-message', form: 'relay', senderSessionId: 'peer-session', openedBy: 'claude-turn' }])
 
-    const stream = await h.answer(h.followups[0]!)
+    // The adapter hands over no part for this label.
+    const stream = await h.supervisor.runTurn({ agent: h.agent, messageId: h.followups[0]!.id, model: 'default', inputs: { parts: [], compose: () => { throw new Error('nothing to send') } } })
     query.push(init())
     query.push(messageStart())
     query.push(assistant('received'))
@@ -1085,9 +1086,9 @@ describe('messages from other Claude sessions', () => {
     await h.supervisor.dispose()
   })
 
-  it('draws a message that reaches a running turn as a row of that turn', async () => {
+  it.each(['plugin', 'native'] as const)('draws a message that reaches a running turn as a row of that turn (%s renderer)', async renderMode => {
     const { h, query, transcript } = await idleSession()
-    const stream = await h.supervisor.runTurn({ agent: h.agent, prompt: 'go on', model: 'default' })
+    const stream = await h.supervisor.runTurn({ agent: h.agent, prompt: 'go on', model: 'default', renderMode })
     await vi.waitFor(() => { expect(query.sent).toHaveLength(2) })
     query.push(init())
     query.push(messageStart())
@@ -1097,8 +1098,9 @@ describe('messages from other Claude sessions', () => {
     query.push(assistant('done'))
     query.push(result('done', { user_message_uuid: query.sent[1]?.uuid }))
     await drain(stream)
-    expect((await h.activities()).filter(activity => activity.kind === 'steering').map(activity => [activity.title, activity.summary])).toEqual([
-      ['Message from another Claude session', 'Reviews:\nUse port 8.'],
+    // The page leaves out a record that is marked for the Host's renderer.
+    expect((await h.activities()).filter(activity => activity.kind === 'steering').map(activity => [activity.title, activity.summary, activity.renderer])).toEqual([
+      ['Message from another Claude session', 'Reviews:\nUse port 8.', undefined],
     ])
     await h.supervisor.dispose()
   })
