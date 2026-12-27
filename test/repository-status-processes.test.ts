@@ -233,7 +233,14 @@ describe('the diff of a checkout whose pull request is merged', () => {
     const service = new RepositoryStatusService(repo.runtime, 60_000)
     expect(await service.inspectLinked(repo.path)).toMatchObject({ dirty: false })
     await appendFile(join(repo.path, 'b.txt'), 'fifth\n')
-    expect(await service.inspectLinked(repo.path)).toMatchObject({ dirty: true, diff: { additions: 1, files: 1 } })
+    // Two sweeps at once share the new inspection.
+    const both = async () => {
+      for (const status of await Promise.all([service.inspectLinked(repo.path), service.inspectLinked(repo.path)])) {
+        expect(status).toMatchObject({ dirty: true, diff: { additions: 1, files: 1 } })
+      }
+    }
+    await both()
+    expect(repo.started.filter(argv => argv.includes('--numstat') && argv.includes('diff'))).toHaveLength(2)
   })
 
   it('does not take the work that arrives during an inspection for an unchanged checkout', async () => {

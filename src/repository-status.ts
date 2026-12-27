@@ -580,7 +580,11 @@ export class RepositoryStatusService {
     if (known !== undefined && known.expiresAt > Date.now()) {
       if (await this.#checkoutState(root) === known.checkout) return known.value
       // The checkout changed: an inspection from before that is out of date too.
-      this.#cache.delete(root)
+      // Only the first sweep to see it drops one; the others share the new one.
+      if (this.#settled.get(root) === known) {
+        this.#settled.delete(root)
+        this.#cache.delete(root)
+      }
     }
     const status = await this.inspect(root, signal)
     const checkout = this.#readFrom.get(status)
