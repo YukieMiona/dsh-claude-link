@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,7 +45,10 @@ function runtime(results: Result[]) {
 
 /** What Git says of a branch whose upstream has the same name. */
 const published: Result = { stdout: 'refs/heads/feature/actions\torigin\torigin\n' }
+const at = (oid: string): Result => ({ stdout: `${oid}\nrefs/heads/feature/actions\n` })
 const push = (...options: readonly string[]) => ['C:/bin/git.exe', 'push', ...options, 'origin', 'refs/heads/feature/actions:refs/heads/feature/actions']
+/** A push that can replace commits names the commit it was checked for. */
+const replace = (oid: string, tip: string) => ['C:/bin/git.exe', 'push', `--force-with-lease=refs/heads/feature/actions:${tip}`, 'origin', `${oid}:refs/heads/feature/actions`]
 
 const previewResults = (status = ' M src/a.ts\n?? src/new.ts\n?? nested/WARP.md\n'): Result[] => [
   { stdout: 'C:/repo\n' },
@@ -319,7 +323,7 @@ describe('repository action service', () => {
     const fake = runtime([
       ...previewResults(''),
       ...previewResults(''),
-      published,
+      published, at('a'.repeat(40)),
       { stdout: '' },
     ])
     const invalidated = vi.fn()
@@ -337,7 +341,7 @@ describe('repository action service', () => {
     const fake = runtime([
       ...previewResults(''),
       ...previewResults(''),
-      published,
+      published, at('a'.repeat(40)),
       { stdout: '' },
       { stdout: 'https://github.com/owner/repo/pull/7\n' },
     ])
@@ -366,6 +370,7 @@ describe('repository action service', () => {
       { stdout: '\t\t\n' },
       // No push remote is set, and origin exists.
       { stdout: '', exitCode: 1 }, { stdout: '', exitCode: 1 }, { stdout: '', exitCode: 1 }, { stdout: 'origin\n' },
+      at('c'.repeat(40)),
       { stdout: '', stderr: 'fatal: the remote end hung up unexpectedly\n', exitCode: 1 },
     ])
     const service = new RepositoryActionService(fake, async () => 'claude')
@@ -384,7 +389,7 @@ describe('repository action service', () => {
       ...previewResults('M  src/a.ts\n'),
       { stdout: '' }, { stdout: '' }, { stdout: '', exitCode: 1 }, { stdout: '' },
       { stdout: 'dddddddddddddddddddddddddddddddddddddddd\n' },
-      published, { stdout: '' },
+      published, at('d'.repeat(40)), { stdout: '' },
     ])
     const service = new RepositoryActionService(fake, async () => 'claude')
     const initial = await service.preview('C:/repo')
@@ -485,7 +490,7 @@ describe('repository branch update', () => {
   /** The branch is still as the preview read it. */
   const unchanged: Result = { stdout: `${head}\nrefs/heads/feature/actions\n` }
   /** What comes before a rebase: the commit on the remote is in the branch, and a push of it would pass. */
-  const mayRebase: readonly Result[] = [published, { stdout: `${head}\n` }, { stdout: '' }, published, { stdout: '' }, unchanged]
+  const mayRebase: readonly Result[] = [published, { stdout: `${head}\n` }, { stdout: '' }, { stdout: '' }, published, { stdout: '' }, unchanged]
   const updateResults = (before: readonly Result[]) => [
     ...previewResults(''),
     ...previewResults(''),
@@ -493,7 +498,7 @@ describe('repository branch update', () => {
     ...before,
     { stdout: '' },
     { stdout: `${merged}\n` },
-    published,
+    published, at(merged),
     { stdout: '' },
   ]
 
@@ -507,7 +512,7 @@ describe('repository branch update', () => {
     const argv = fake.spawn.mock.calls.map(call => call[0].argv)
     expect(argv).toContainEqual(['C:/bin/git.exe', 'fetch', 'origin', '--', 'master'])
     expect(argv).toContainEqual(['C:/bin/git.exe', 'rebase', '--', 'origin/master'])
-    expect(argv.at(-1)).toEqual(push(`--force-with-lease=refs/heads/feature/actions:${head}`))
+    expect(argv.at(-1)).toEqual(replace(merged, head))
   })
 
   it('merges the base branch and pushes the merge commit when asked to merge', async () => {
@@ -564,7 +569,7 @@ describe('stopped operation resolution', () => {
   const head = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
   const remoteTip = 'a'.repeat(40)
   /** What Git says of the remote branch before the rebase goes on. */
-  const lease: readonly Result[] = [published, { stdout: `${remoteTip}\n` }, { stdout: '' }]
+  const lease: readonly Result[] = [published, { stdout: `${remoteTip}\n` }, { stdout: '' }, { stdout: '' }]
 
   async function rebaseDir(): Promise<string> {
     const gitDir = await mkdtemp(join(tmpdir(), 'dsh-claude-gitdir-'))
@@ -581,10 +586,17 @@ describe('stopped operation resolution', () => {
       ...lease,
       { stdout: '' },
       { stdout: `${head}\n` },
+      at(head),
       { stdout: 'feature/actions\n' },
-      published,
+      published, at(head),
       { stdout: '' },
     ])
+    // Git clears its state when the rebase is done.
+    const answer = fake.spawn.getMockImplementation()!
+    fake.spawn.mockImplementation(spec => {
+      if (spec.argv.includes('--continue')) rmSync(join(gitDir, 'rebase-merge'), { recursive: true })
+      return answer(spec)
+    })
     const service = new RepositoryActionService(fake, async () => 'claude')
     // No preview: a stopped rebase detaches HEAD, which the preview refuses.
     await expect(service.execute('C:/repo', {
@@ -592,7 +604,7 @@ describe('stopped operation resolution', () => {
     })).resolves.toEqual({ commit: head, pushed: true })
     const argv = fake.spawn.mock.calls.map(call => call[0].argv)
     expect(argv).toContainEqual(['C:/bin/git.exe', '-c', 'core.editor=true', 'rebase', '--continue'])
-    expect(argv.at(-1)).toEqual(push(`--force-with-lease=refs/heads/feature/actions:${remoteTip}`))
+    expect(argv.at(-1)).toEqual(replace(head, remoteTip))
   })
 
   it('refuses to continue while paths are still unmerged', async () => {

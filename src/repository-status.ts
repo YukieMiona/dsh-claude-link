@@ -403,12 +403,17 @@ function pullRequestsQuery(count: number): string {
 fragment found on PullRequestConnection{nodes{
   number title url state isDraft reviewDecision mergeStateStatus mergedAt createdAt baseRefName headRefName headRefOid isCrossRepository
   author{__typename login}
+  commits(last:8){pageInfo{hasPreviousPage} nodes{commit{oid}}}
   statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{
     ...on StatusContext{state}
     ...on CheckRun{status conclusion}
   }}}
 }}`
 }
+
+// Only the local comparison needs these IDs. Keep them out of the projection.
+interface PullCommits { readonly ids: readonly string[]; readonly complete: boolean }
+const mergedCommits = new WeakMap<RepositoryPullRequestStatus, PullCommits>()
 
 /** The pull request `gh pr view <branch>` shows: an open one before a settled
  *  one, then the newest. A fork's branch of the same name is another branch,
@@ -424,13 +429,21 @@ function branchPullRequest(connection: unknown, isDefaultBranch: boolean): Repos
   const contexts = record(rollup?.contexts)
   const checks: unknown[] = Array.isArray(contexts?.nodes) ? contexts.nodes : []
   const author = record(node.author)
-  return parsePullRequest({
+  const pull = parsePullRequest({
     ...node,
     // gh names an app this way, so the author reads the same as before.
     ...(author?.__typename === 'Bot' ? { author: { login: `app/${String(author.login)}` } } : {}),
     // GitHub's own verdict stands in for the checks past the first page.
     statusCheckRollup: record(contexts?.pageInfo)?.hasNextPage === true ? [...checks, { state: rollup?.state }] : checks,
   })
+  const commits = record(node.commits)
+  if (pull?.state === 'merged' && pull.headCommit && Array.isArray(commits?.nodes)) {
+    const ids = commits.nodes.map(item => record(record(item)?.commit)?.oid)
+    if (ids.every((id): id is string => typeof id === 'string' && /^[0-9a-f]{40}$/u.test(id)) && ids.includes(pull.headCommit)) {
+      mergedCommits.set(pull, { ids, complete: record(commits.pageInfo)?.hasPreviousPage === false })
+    }
+  }
+  return pull
 }
 
 /** By the kind of a `git status --porcelain=v2` entry: changed, renamed, unmerged, untracked. */
@@ -830,9 +843,11 @@ export class RepositoryStatusService {
       // A squash merge leaves the commits of the branch out of its base. They
       // have landed all the same: only what came after them is still a change.
       const merged = pullRequest?.state === 'merged' ? pullRequest.headCommit : undefined
+      const commits = pullRequest && mergedCommits.get(pullRequest)
       const landed = merged === undefined || fork === undefined
         ? undefined
-        : await this.#fact(cwd, 'landed', `${head}|${merged}|${fork}`, () => this.#landed(cwd, git, merged, fork)).catch(() => undefined)
+        : await this.#fact(cwd, 'landed', `${head}|${merged}|${fork}|${commits?.complete}|${commits?.ids.join(',')}`,
+          () => this.#landed(cwd, git, merged, fork, head, commits)).catch(() => undefined)
       const diffBase = landed ?? fork ?? 'HEAD'
       const diff = status.dirty || diffBase !== 'HEAD'
         ? await this.#reusedDiff(cwd, git, root, diffBase, statusResult, signal)
@@ -874,13 +889,18 @@ export class RepositoryStatusService {
     return /^[0-9a-f]{40}$/iu.test(oid) ? oid : undefined
   }
 
-  /** The last commit of HEAD that a merged pull request, which ended at
-   *  `merged`, brought to its base. Undefined when that commit is not in this
-   *  repository, or when it is older than `fork`: a new branch can have the
-   *  name of an old one. */
-  async #landed(cwd: string, git: string, merged: string, fork: string): Promise<string | undefined> {
+  /** The last commit shared with the merged pull request, never older than
+   *  `fork`: a new branch can have the name of an old one. */
+  async #landed(cwd: string, git: string, merged: string, fork: string, head: string, commits?: PullCommits): Promise<string | undefined> {
     if (!/^[0-9a-f]{40}$/iu.test(merged)) return undefined
-    const oid = await this.#mergeBase(cwd, git, merged)
+    if (commits?.ids.includes(head)) return head
+    let oid = await this.#mergeBase(cwd, git, merged)
+    // Another clone can finish the pull request. Only a complete list rules
+    // out a later shared commit when the local tip itself is not in the list.
+    if (oid === undefined && commits?.complete && /^[0-9a-f]{40}$/u.test(head)) {
+      const local = await answer(this.#runtime, git, ['rev-list', '--topo-order', '--max-count=256', `${fork}..${head}`, '--'], cwd, GIT_TIMEOUT_MS)
+      if (local.exitCode === 0 && !local.lossy) oid = local.stdout.split(/\r?\n/u).find(id => commits.ids.includes(id))
+    }
     if (oid === undefined) return undefined
     const newer = await answer(this.#runtime, git, ['merge-base', '--is-ancestor', fork, oid], cwd, GIT_TIMEOUT_MS)
     return newer.exitCode === 0 ? oid : undefined

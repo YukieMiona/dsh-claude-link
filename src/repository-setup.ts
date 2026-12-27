@@ -483,16 +483,12 @@ export class RepositorySetupService {
             // worktree registration before the lease follows it.
             await this.#run(git, ['worktree', 'prune'], item.root).catch(() => undefined)
           }
-          // Someone removed the folder by hand. That says nothing about the
-          // branch, so it stays while it is the only one with a commit.
-          const keepBranch = !exists && await this.#hasOwnCommits(git, item.root, item.branch)
           // Only once the folder is gone: a sweep that keeps it runs again. Best
           // effort: a Host that cannot archive must not strand the lease.
           await archiveSessions?.(path).catch(() => undefined)
           if (path !== item.path) await archiveSessions?.(item.path).catch(() => undefined)
-          if (item.pluginGeneratedBranch && !keepBranch) {
-            await this.#run(git, ['branch', '-D', '--', item.branch], item.root).catch(() => undefined)
-          }
+          // Each lease sees the branches left by the archive and earlier leases.
+          if (item.pluginGeneratedBranch) await this.#dropSharedBranch(git, item.root, item.branch).catch(() => undefined)
           changed = true
         } catch {
           if (await pathExists(item.root).catch(() => true)) retained.push(item)
@@ -774,13 +770,56 @@ export class RepositorySetupService {
     }
   }
 
-  /** Whether a commit is on this branch and on no other branch, tag or remote
-   *  branch that this clone knows. A detached checkout or a stash does not
-   *  count: both go away without a trace. True when Git cannot tell. */
-  async #hasOwnCommits(git: string, root: string, branch: string): Promise<boolean> {
+  /** Lock both references in one transaction. A detached HEAD, a symbolic
+   *  alias or a stash cannot stand in for another copy of the commit. */
+  async #dropSharedBranch(git: string, root: string, branch: string): Promise<void> {
     const ref = `refs/heads/${branch}`
-    const own = await this.#run(git, ['rev-list', '--max-count=1', ref, '--not', `--exclude=${branch}`, '--branches', '--tags', '--remotes'], root).catch(() => undefined)
-    return own === undefined || own.exitCode !== 0 || own.lossy || own.stdout.trim().length > 0
+    const tip = await this.#run(git, ['rev-parse', '--verify', ref], root)
+    const oid = tip.stdout.trim()
+    if (tip.exitCode !== 0 || tip.lossy || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(oid)) return
+    const copies = await this.#run(git, [
+      'for-each-ref', '--count=20', `--contains=${oid}`, '--format=%(refname) %(objectname)%(symref)', 'refs/heads', 'refs/tags', 'refs/remotes',
+    ], root)
+    if (copies.exitCode !== 0 || copies.lossy) return
+    const other = copies.stdout.split(/\r?\n/u).find(row => !row.startsWith(`${ref} `) && /^refs\/\S+ (?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(row))
+    if (!other) return
+
+    const vacant = async () => {
+      const list = await this.#run(git, ['worktree', 'list', '--porcelain'], root).catch(() => undefined)
+      return list?.exitCode === 0 && !list.lossy && list.stdout.startsWith('worktree ') && !parseWorktreeBranches(list.stdout).has(branch)
+        && !await this.#operationHolds(git, root, ref)
+    }
+    if (!await vacant()) return
+    const deleted = await this.#run(git, ['update-ref', '--no-deref', '--stdin'], root, GIT_TIMEOUT_MS, `verify ${other}\ndelete ${ref} ${oid}\n`)
+    // Worktree membership is outside the ref transaction. If a checkout raced
+    // the delete, restore its branch only if nobody created it again.
+    if (deleted.exitCode !== 0) return
+    if (await vacant()) await this.#run(git, ['config', '--local', '--remove-section', `branch.${branch}`], root)
+    else await this.#run(git, ['update-ref', '--no-deref', ref, oid, ''], root)
+  }
+
+  /** Whether a rebase or a bisect in some worktree goes back to `ref`: its
+   *  HEAD is detached meanwhile. True when that cannot be told. */
+  async #operationHolds(git: string, root: string, ref: string): Promise<boolean> {
+    const common = await this.#run(git, ['rev-parse', '--path-format=absolute', '--git-common-dir'], root)
+    if (common.exitCode !== 0 || common.lossy) return true
+    const absent = (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined
+      throw error
+    }
+    try {
+      const main = common.stdout.trim()
+      const linked = await readdir(join(main, 'worktrees')).catch(absent) ?? []
+      for (const directory of [main, ...linked.map(name => join(main, 'worktrees', name))]) {
+        for (const file of ['rebase-merge/head-name', 'rebase-apply/head-name', 'rebase-merge/update-refs', 'BISECT_START']) {
+          const lines = (await readFile(join(directory, file), 'utf8').catch(absent))?.split(/\r?\n/u) ?? []
+          if (lines.includes(ref) || (file === 'BISECT_START' && `refs/heads/${lines[0]}` === ref)) return true
+        }
+      }
+      return false
+    } catch {
+      return true
+    }
   }
 
   async #repositoryRoot(git: string, cwd: string): Promise<string> {
@@ -805,12 +844,12 @@ export class RepositorySetupService {
   }
 
 
-  async #run(executable: string, args: readonly string[], cwd: string, timeoutMs = GIT_TIMEOUT_MS): Promise<CommandResult> {
+  async #run(executable: string, args: readonly string[], cwd: string, timeoutMs = GIT_TIMEOUT_MS, stdin?: string): Promise<CommandResult> {
     return collect(this.#runtime.spawn({
       argv: [executable, ...args],
       cwd,
       stdio: {
-        stdin: 'ignore',
+        stdin: stdin === undefined ? 'ignore' : { data: stdin },
         stdout: { maxBytes: MAX_OUTPUT_BYTES },
         stderr: { maxBytes: MAX_OUTPUT_BYTES },
       },

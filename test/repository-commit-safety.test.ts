@@ -34,9 +34,10 @@ async function commit(cwd: string, file: string, subject: string): Promise<strin
   return tip(cwd, 'HEAD')
 }
 
-function runtime() {
+function runtime(before?: (args: readonly string[]) => void) {
   const spawn = (spec: SubprocessSpawnSpec): SubprocessHandle => {
     const [command = '', ...args] = spec.argv
+    if (command === 'git') before?.(args)
     let stdout = ''
     let stderr = ''
     const done = command === 'gh'
@@ -168,6 +169,72 @@ describe('update branch by rebase', { timeout: 30_000 }, () => {
     expect(tip(mine, 'feature')).toBe(before)
   })
 
+  it.each(['clean', 'extra file', 'conflict', 'octopus', 'octopus with extra file', 'still local', 'unknown'] as const)(
+    'protects work in a merge by another person: %s', async kind => {
+      const before = await feature()
+      const octopus = kind.startsWith('octopus')
+      if (octopus) {
+        git(other, 'switch', '-qc', 'side')
+        await commit(other, 'side.txt', 'side')
+      }
+      if (kind === 'clean') git(other, 'config', 'user.email', 'base@example.invalid')
+      await mainMoves(kind === 'conflict' ? 'mine.txt' : 'main.txt', 'base change')
+      git(other, 'fetch', '-q')
+      git(other, 'switch', '-q', 'feature')
+      git(other, 'config', 'user.email', 'other@example.invalid')
+      const merge = () => git(other, 'merge', '--no-commit', '--no-ff', 'main', ...(octopus ? ['side'] : []))
+      if (kind === 'conflict') {
+        expect(merge).toThrow()
+        git(other, 'checkout', '--ours', '--', 'mine.txt')
+        git(other, 'add', 'mine.txt')
+      } else merge()
+      if (kind.includes('extra file') || kind === 'still local') await commit(other, 'extra.txt', 'merge with extra work')
+      else git(other, 'commit', '-qm', 'merge')
+      const merged = tip(other, 'HEAD')
+      git(other, 'push', '-q', 'origin', 'feature')
+      if (octopus) {
+        git(other, 'switch', '-q', 'main')
+        git(other, 'merge', '-q', '--no-edit', 'side')
+        git(other, 'push', '-q', 'origin', 'main')
+      }
+      git(mine, 'pull', '-q', '--ff-only')
+      if (kind !== 'still local') git(mine, 'reset', '-q', '--hard', before)
+      const real = runtime()
+      const service = new RepositoryActionService({
+        ...real,
+        spawn: spec => kind === 'unknown' && spec.argv.includes('merge-tree')
+          ? real.spawn({ ...spec, argv: ['git', 'merge-tree', '--invalid'] })
+          : real.spawn(spec),
+      }, async () => 'claude')
+      const update = act(mine, { action: 'update-branch', baseBranch: 'main' }, service)
+      if (kind === 'clean' || kind === 'octopus') {
+        await expect(update).resolves.toMatchObject({ pushed: true })
+        expect(tip(origin, 'feature')).toBe(tip(mine, 'feature'))
+        expect(git(mine, 'show', 'feature:main.txt')).toBe('base change')
+        if (octopus) expect(git(mine, 'show', 'feature:side.txt')).toBe('side')
+      } else {
+        await expect(update).rejects.toMatchObject({ code: 'remote-ahead' })
+        expect(tip(origin, 'feature')).toBe(merged)
+        expect(tip(mine, 'feature')).toBe(kind === 'still local' ? merged : before)
+      }
+    },
+  )
+
+  it('accepts a commit of someone else that the base already has', async () => {
+    await feature()
+    git(other, 'config', 'user.email', 'other@example.invalid')
+    const theirs = await someoneElsePushes()
+    git(mine, 'pull', '-q', '--ff-only')
+    git(other, 'switch', '-q', 'main')
+    git(other, 'cherry-pick', theirs)
+    git(other, 'push', '-q')
+    git(mine, 'fetch', '-q')
+    git(mine, 'rebase', '-q', 'origin/main')
+    await mainMoves('main.txt', 'main moves')
+    await expect(act(mine, { action: 'update-branch', baseBranch: 'main' })).resolves.toMatchObject({ pushed: true })
+    expect(subjects(origin, 'feature')).toEqual(['my work', 'main moves', 'their work', 'base'])
+  })
+
   it('accepts a commit of someone else that was reworded here', async () => {
     await feature()
     git(other, 'config', 'user.email', 'other@example.invalid')
@@ -292,6 +359,57 @@ describe('continue a stopped rebase and push', { timeout: 30_000 }, () => {
     await expect(act(mine, { action, message: 'more', includeUnstaged: true }, service)).resolves.toMatchObject({ pushed: true })
     expect(tip(origin, 'feature')).toBe(tip(mine, 'feature'))
     expect(subjects(origin, 'feature')).toEqual([...action === 'push' ? [] : ['more'], 'my work', 'main moves', 'base'])
+  })
+
+  it('pushes the checked commit if the branch moves as the deferred push starts', async () => {
+    await stoppedRebase()
+    const moved = tip(origin, 'feature~1')
+    const service = new RepositoryActionService(runtime(args => {
+      if (args[0] === 'push') git(mine, 'reset', '-q', '--hard', moved)
+    }), async () => 'claude')
+    const { commit } = await act(mine, { action: 'resolve-continue' }, service)
+    await expect(act(mine, { action: 'push' }, service)).resolves.toMatchObject({ commit, pushed: true })
+    expect(tip(mine, 'feature')).toBe(moved)
+    expect(tip(origin, 'feature')).toBe(commit)
+  })
+
+  it('goes on with an interactive rebase that stops again for an edit', async () => {
+    await feature()
+    await commit(mine, 'second.txt', 'second')
+    const editor = join(home, 'editor')
+    await writeFile(editor, '#!/bin/sh\nsed -i s/^pick/edit/ "$1"\n')
+    await chmod(editor, 0o755)
+    env.GIT_SEQUENCE_EDITOR = editor
+    git(mine, 'rebase', '-q', '-i', 'HEAD~2')
+    await expect(act(mine, { action: 'resolve-continue' })).resolves.toMatchObject({ pushed: false })
+    expect(existsSync(join(mine, '.git', 'rebase-merge'))).toBe(true)
+  })
+
+  it('refuses a push when the continued commit cannot be read', async () => {
+    await stoppedRebase()
+    const before = tip(origin, 'feature')
+    const real = runtime()
+    const service = new RepositoryActionService({
+      ...real,
+      spawn: spec => spec.argv[1] === 'rev-parse' && spec.argv[2] === 'HEAD'
+        ? real.spawn({ ...spec, argv: ['git', 'rev-parse', '--verify', 'refs/heads/no-such-branch'] })
+        : real.spawn(spec),
+    }, async () => 'claude')
+    await expect(act(mine, { action: 'resolve-continue', push: true }, service)).rejects.toMatchObject({ code: 'repository-unavailable' })
+    expect(tip(origin, 'feature')).toBe(before)
+  })
+
+  it('refuses a deferred push if the checkout changes during the lease check', async () => {
+    await stoppedRebase()
+    const before = tip(origin, 'feature')
+    let retry = false
+    const service = new RepositoryActionService(runtime(args => {
+      if (retry && args[0] === 'merge-base') git(mine, 'reset', '-q', '--hard', 'main')
+    }), async () => 'claude')
+    await act(mine, { action: 'resolve-continue' }, service)
+    retry = true
+    await expect(act(mine, { action: 'push' }, service)).rejects.toMatchObject({ code: 'repository-changed' })
+    expect(tip(origin, 'feature')).toBe(before)
   })
 
   it('takes the branch with a later push when the rebase was continued without one', async () => {
@@ -645,6 +763,98 @@ describe('clean up', { timeout: 30_000 }, () => {
     leave()
     git(mine, 'branch', '-D', 'feature')
     await expect(cleanUp({ ...body, pullRequestHead: head })).resolves.toMatchObject({ status: 200 })
+  })
+})
+
+describe('sweep of generated branches', { timeout: 30_000 }, () => {
+  const setup = (run = runtime()) => new RepositorySetupService(run, {
+    leasePath: join(home, 'state', 'leases.json'), worktreeRoot: join(home, 'worktrees'), cleanupGraceMs: 0,
+  })
+
+  it('removes the folder but keeps its only unpushed commit on the branch', async () => {
+    const service = setup()
+    const { path, branch } = await service.setup(mine, 'main', true)
+    const saved = await commit(path, 'work.txt', 'only here')
+    await service.cleanupOrphans([])
+    expect(existsSync(path)).toBe(false)
+    expect(branches(mine)).toContain(branch)
+    expect(tip(mine, branch)).toBe(saved)
+  })
+
+  it('keeps a commit made while sessions are archived', async () => {
+    const service = setup()
+    const { path, branch } = await service.setup(mine, 'main', true)
+    await rm(path, { recursive: true, force: true })
+    const added = git(mine, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'during archive')
+    await service.cleanupOrphans([], async () => { git(mine, 'update-ref', `refs/heads/${branch}`, added) })
+    expect(branches(mine)).toContain(branch)
+    expect(tip(mine, branch)).toBe(added)
+  })
+
+  it.each(['advance', 'checkout', 'remove copy'])('preserves the branch on a last-moment change: %s', async change => {
+    let intervene: (() => void) | undefined
+    const service = setup(runtime(args => {
+      if (args[0] === 'update-ref' || (args[0] === 'branch' && args[1] === '-D')) intervene?.()
+    }))
+    const { path, branch } = await service.setup(mine, 'main', true)
+    const saved = await commit(path, 'work.txt', 'on a tag')
+    git(mine, 'tag', '-a', 'saved', '-m', 'copy', saved)
+    const added = git(mine, 'commit-tree', `${saved}^{tree}`, '-p', saved, '-m', 'during deletion')
+    intervene = () => {
+      intervene = undefined
+      if (change === 'advance') git(mine, 'update-ref', `refs/heads/${branch}`, added)
+      else if (change === 'checkout') git(mine, 'worktree', 'add', '-q', join(home, 'new'), branch)
+      else git(mine, 'tag', '-d', 'saved')
+    }
+    await service.cleanupOrphans([])
+    expect(intervene).toBeUndefined()
+    expect(branches(mine)).toContain(branch)
+    expect(tip(mine, branch)).toBe(change === 'advance' ? added : saved)
+  })
+
+  it('keeps a branch that another worktree checks out during archival', async () => {
+    const service = setup()
+    const { branch } = await service.setup(mine, 'main', true)
+    await service.cleanupOrphans([], async () => { git(mine, 'worktree', 'add', '-q', join(home, 'new'), branch) })
+    expect(tip(join(home, 'new'), 'HEAD')).toBe(tip(mine, 'main'))
+    expect(branches(mine)).toContain(branch)
+  })
+
+  it('keeps a branch that a rebase in another worktree goes back to', async () => {
+    const service = setup()
+    const { path, branch } = await service.setup(mine, 'main', true)
+    await commit(path, 'a.txt', 'one side')
+    git(mine, 'tag', 'saved', branch)
+    await commit(mine, 'a.txt', 'other side')
+    await rm(path, { recursive: true, force: true })
+    git(mine, 'worktree', 'prune')
+    git(mine, 'worktree', 'add', '-q', join(home, 'new'), branch)
+    expect(() => git(join(home, 'new'), 'rebase', 'main')).toThrow()
+    await service.cleanupOrphans([])
+    expect(branches(mine)).toContain(branch)
+  })
+
+  it('removes the settings of a branch with the branch', async () => {
+    const service = setup()
+    const { path, branch } = await service.setup(mine, 'main', true)
+    git(path, 'push', '-qu', 'origin', branch)
+    await service.cleanupOrphans([])
+    expect(branches(mine)).not.toContain(branch)
+    expect(git(mine, 'config', '--local', '--list')).not.toContain(branch)
+  })
+
+  it('keeps the last branch when two leases share a commit', async () => {
+    const service = setup()
+    const first = await service.setup(mine, 'main', true)
+    const saved = await commit(first.path, 'work.txt', 'shared')
+    const second = await service.setup(mine, first.branch, true)
+    expect(tip(mine, second.branch)).toBe(saved)
+    await rm(first.path, { recursive: true, force: true })
+    await service.cleanupOrphans([])
+    expect(existsSync(second.path)).toBe(false)
+    expect(branches(mine)).not.toContain(first.branch)
+    expect(branches(mine)).toContain(second.branch)
+    expect(tip(mine, second.branch)).toBe(saved)
   })
 })
 
