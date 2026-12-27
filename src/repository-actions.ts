@@ -327,6 +327,15 @@ function withoutCredentials(value: string): string {
   return redactText(value.replace(/:\/\/[^\s/]*@/gu, '://'), MAX_PUSH_REASON_CHARS)
 }
 
+/** The remote must still hold `tip` when the push arrives. */
+function leaseOf(branch: string, tip: string): readonly string[] {
+  return [`--force-with-lease=refs/heads/${branch}:${tip}`]
+}
+
+function rewrittenKey(root: string, branch: string): string {
+  return `${root}\0${branch}`
+}
+
 /** `commit` is what a failure reports as kept. */
 function remoteAhead(commit?: string): RepositoryActionError {
   return new RepositoryActionError('remote-ahead', 'The remote branch has commits that this branch does not have. Nothing was pushed. Pull them first.', commit)
@@ -349,6 +358,11 @@ export class RepositoryActionService {
   readonly #git: () => Promise<string>
   readonly #gh: () => Promise<string>
   #pending: Promise<unknown> = Promise.resolve()
+  /** Branches that a continued rebase rewrote and that no push has taken yet:
+   *  the commit each ended on, and the remote commit that the push can replace,
+   *  as it was before the rebase ended. A plain push does not fit that remote.
+   *  Only this process knows: after a restart such a push is refused. */
+  readonly #rewritten = new Map<string, { readonly head: string; readonly replaces: string }>()
 
   constructor(runtime: RepositoryActionRuntime, locateClaude: () => Promise<string>, invalidate: (cwd: string) => void = () => {}) {
     this.#runtime = runtime
@@ -473,7 +487,8 @@ export class RepositoryActionService {
     if (before.fingerprint !== request.fingerprint) throw new RepositoryActionError('repository-changed', 'Repository changes have changed. Refresh the commit panel.')
     if (request.action === 'revert') return this.#revert(before, request.paths)
     if (request.action === 'push') {
-      await this.#push(await this.#git(), before.root, before.branch)
+      const git = await this.#git()
+      await this.#push(git, before.root, before.branch, undefined, await this.#rewrittenLease(git, before.root, before.branch, before.head))
       this.#invalidate(before.root)
       return { commit: before.head, pushed: true }
     }
@@ -512,7 +527,7 @@ export class RepositoryActionService {
       await this.#mustRun(git, ['fetch', 'origin', '--', base], before.root, REMOTE_TIMEOUT_MS, 'fetch-failed', 'Git could not fetch the base branch.')
       let lease: readonly string[] = []
       if (method === 'rebase') {
-        const allowed = await this.#lease(git, before.root, before.branch)
+        const allowed = await this.#lease(git, before.root, before.branch, await this.#remoteTip(git, before.root, before.branch))
         if (allowed === undefined) throw remoteAhead()
         lease = allowed
         // Asked before the rebase: a refusal after it would leave a rewritten
@@ -577,7 +592,7 @@ export class RepositoryActionService {
       this.#invalidate(before.root)
       if (request.action === 'commit') return { commit: oid, pushed: false }
     }
-    await this.#push(git, before.root, before.branch, oid)
+    await this.#push(git, before.root, before.branch, oid, await this.#rewrittenLease(git, before.root, before.branch, oid))
     this.#invalidate(before.root)
     if (request.action === 'commit-push') return { commit: oid, pushed: true }
     const title = safeText(request.prTitle ?? message, 256, 'Pull request title')
@@ -628,7 +643,9 @@ export class RepositoryActionService {
     const unmerged = conflictPaths(await this.#run(git, UNMERGED, root, GIT_TIMEOUT_MS))
     if (unmerged.length > 0) throw new RepositoryActionError('unresolved-conflicts', 'Resolve and stage every conflicted file before continuing.')
     // Until a rebase ends, its branch still is what it was before.
-    const lease = push && operation === 'rebase' && state.branch !== undefined ? await this.#lease(git, root, state.branch) : []
+    const rebased = operation === 'rebase' ? state.branch : undefined
+    const replaces = rebased === undefined ? undefined : await this.#remoteTip(git, root, rebased)
+    const lease = rebased === undefined ? [] : await this.#lease(git, root, rebased, replaces)
     // `core.editor=true` accepts the prepared message: nothing here can host an
     // editor, and a rebase that opens one would hang until the timeout.
     const continued = await this.#run(git, ['-c', 'core.editor=true', operation, '--continue'], root, REMOTE_TIMEOUT_MS)
@@ -642,6 +659,10 @@ export class RepositoryActionService {
       throw new RepositoryActionError('continue-failed', reason === undefined || reason.length === 0 ? `Git could not continue the ${operation}.` : reason)
     }
     const head = await this.#head(git, root)
+    if (rebased !== undefined) {
+      if (lease !== undefined && replaces !== undefined) this.#rewritten.set(rewrittenKey(root, rebased), { head, replaces })
+      else this.#rewritten.delete(rewrittenKey(root, rebased))
+    }
     if (!push) return { commit: head, pushed: false }
     const branch = await this.#run(git, ['symbolic-ref', '--quiet', 'HEAD'], root, GIT_TIMEOUT_MS)
     if (branch.exitCode !== 0 || branch.lossy) throw new RepositoryActionError('detached-head', 'The finished operation left a detached HEAD, so nothing was pushed.', head)
@@ -768,7 +789,14 @@ export class RepositoryActionService {
     return listed.exitCode === 0 && listed.stdout.startsWith(commit)
   }
 
-  /** What lets a push replace the remote branch once a rebase has rewritten
+  /** The commit of the branch on its remote, as this clone last saw it. */
+  async #remoteTip(git: string, cwd: string, branch: string): Promise<string | undefined> {
+    const { remote } = await this.#destination(git, cwd, branch)
+    const tracking = await this.#run(git, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`], cwd, GIT_TIMEOUT_MS)
+    return tracking.exitCode === 0 ? tracking.stdout.trim() : undefined
+  }
+
+  /** What lets a push replace the remote branch at `tip` once a rebase has rewritten
    *  this one; asked for before that. Undefined when the push would remove work
    *  from the remote. The remote must still hold the commit that is compared
    *  here: a bare `--force-with-lease` accepts whatever the last fetch brought,
@@ -777,13 +805,10 @@ export class RepositoryActionService {
    *  A remote commit outside the branch can be an earlier state of it, from
    *  before an amend: the reflog of the branch has it. The reflog also has a
    *  commit of another person that was pulled and then dropped. */
-  async #lease(git: string, cwd: string, branch: string): Promise<readonly string[] | undefined> {
+  async #lease(git: string, cwd: string, branch: string, tip: string | undefined): Promise<readonly string[] | undefined> {
     const local = `refs/heads/${branch}`
-    const { remote } = await this.#destination(git, cwd, branch)
-    const tracking = await this.#run(git, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`], cwd, GIT_TIMEOUT_MS)
-    if (tracking.exitCode !== 0) return ['--force-with-lease', '--force-if-includes']
-    const tip = tracking.stdout.trim()
-    const lease = [`--force-with-lease=${local}:${tip}`]
+    if (tip === undefined) return ['--force-with-lease', '--force-if-includes']
+    const lease = leaseOf(branch, tip)
     if ((await this.#run(git, ['merge-base', '--is-ancestor', tip, local], cwd, GIT_TIMEOUT_MS)).exitCode === 0) return lease
     const states = await this.#run(git, ['log', '--walk-reflogs', '--format=^%H', local, '--'], cwd, GIT_TIMEOUT_MS)
     const unknown = await this.#run(git, ['rev-list', '--ignore-missing', '--count', '--stdin'], cwd, GIT_TIMEOUT_MS, MAX_OUTPUT_BYTES, {}, `${tip}\n^${local}\n${states.stdout}`)
@@ -803,6 +828,23 @@ export class RepositoryActionService {
     return rows(there).some(([authored = '', committer]) => !versions.has(authored) && committer !== me && authored.slice(0, authored.lastIndexOf(' ')) !== me)
   }
 
+  /** The lease for a push of a branch that a continued rebase rewrote, with or
+   *  without commits since. Empty for any other branch. It names the remote
+   *  commit from before the rebase: a remote that this clone has seen move
+   *  since then, by a push from a terminal or of someone else, gets a plain
+   *  push, which removes nothing. */
+  async #rewrittenLease(git: string, root: string, branch: string, head: string): Promise<readonly string[]> {
+    const key = rewrittenKey(root, branch)
+    const rewritten = this.#rewritten.get(key)
+    if (rewritten === undefined) return []
+    if (await this.#remoteTip(git, root, branch) !== rewritten.replaces) {
+      this.#rewritten.delete(key)
+      return []
+    }
+    const grown = await this.#run(git, ['merge-base', '--is-ancestor', rewritten.head, head], root, GIT_TIMEOUT_MS)
+    return grown.exitCode === 0 ? leaseOf(branch, rewritten.replaces) : []
+  }
+
   /** Pushes `branch` to the branch of its own name and nothing else, whatever
    *  its upstream or `push.default` say. `commit` is what a failure reports as
    *  kept; `options` come from {@link #lease}. */
@@ -811,7 +853,10 @@ export class RepositoryActionService {
     const pushed = await this.#run(git, [
       'push', ...options, ...(published ? [] : ['--set-upstream']), remote, `refs/heads/${branch}:refs/heads/${branch}`,
     ], cwd, REMOTE_TIMEOUT_MS)
-    if (pushed.exitCode === 0) return
+    if (pushed.exitCode === 0) {
+      if (!options.includes('--dry-run')) this.#rewritten.delete(rewrittenKey(cwd, branch))
+      return
+    }
     // Git's two answers to a lease that does not hold; it does not translate them.
     if (/\((?:stale info|remote ref updated since checkout)\)/u.test(pushed.stderr)) {
       throw remoteAhead(commit)
