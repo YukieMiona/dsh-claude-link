@@ -328,6 +328,10 @@ function withoutCredentials(value: string): string {
 }
 
 /** `commit` is what a failure reports as kept. */
+function rewrittenKey(root: string, branch: string): string {
+  return `${root}\0${branch}`
+}
+
 function remoteAhead(commit?: string): RepositoryActionError {
   return new RepositoryActionError('remote-ahead', 'The remote branch has commits that this branch does not have. Nothing was pushed. Pull them first.', commit)
 }
@@ -349,6 +353,9 @@ export class RepositoryActionService {
   readonly #git: () => Promise<string>
   readonly #gh: () => Promise<string>
   #pending: Promise<unknown> = Promise.resolve()
+  /** Branches that a continued rebase rewrote and that no push has taken yet:
+   *  the commit each ended on. A plain push does not fit their remote. */
+  readonly #rewritten = new Map<string, string>()
 
   constructor(runtime: RepositoryActionRuntime, locateClaude: () => Promise<string>, invalidate: (cwd: string) => void = () => {}) {
     this.#runtime = runtime
@@ -473,7 +480,8 @@ export class RepositoryActionService {
     if (before.fingerprint !== request.fingerprint) throw new RepositoryActionError('repository-changed', 'Repository changes have changed. Refresh the commit panel.')
     if (request.action === 'revert') return this.#revert(before, request.paths)
     if (request.action === 'push') {
-      await this.#push(await this.#git(), before.root, before.branch)
+      const git = await this.#git()
+      await this.#push(git, before.root, before.branch, undefined, await this.#rewrittenLease(git, before.root, before.branch, before.head))
       this.#invalidate(before.root)
       return { commit: before.head, pushed: true }
     }
@@ -577,7 +585,7 @@ export class RepositoryActionService {
       this.#invalidate(before.root)
       if (request.action === 'commit') return { commit: oid, pushed: false }
     }
-    await this.#push(git, before.root, before.branch, oid)
+    await this.#push(git, before.root, before.branch, oid, await this.#rewrittenLease(git, before.root, before.branch, oid))
     this.#invalidate(before.root)
     if (request.action === 'commit-push') return { commit: oid, pushed: true }
     const title = safeText(request.prTitle ?? message, 256, 'Pull request title')
@@ -642,6 +650,7 @@ export class RepositoryActionService {
       throw new RepositoryActionError('continue-failed', reason === undefined || reason.length === 0 ? `Git could not continue the ${operation}.` : reason)
     }
     const head = await this.#head(git, root)
+    if (operation === 'rebase' && state.branch !== undefined) this.#rewritten.set(rewrittenKey(root, state.branch), head)
     if (!push) return { commit: head, pushed: false }
     const branch = await this.#run(git, ['symbolic-ref', '--quiet', 'HEAD'], root, GIT_TIMEOUT_MS)
     if (branch.exitCode !== 0 || branch.lossy) throw new RepositoryActionError('detached-head', 'The finished operation left a detached HEAD, so nothing was pushed.', head)
@@ -803,6 +812,18 @@ export class RepositoryActionService {
     return rows(there).some(([authored = '', committer]) => !versions.has(authored) && committer !== me && authored.slice(0, authored.lastIndexOf(' ')) !== me)
   }
 
+  /** The lease for a push of a branch that a continued rebase rewrote, with or
+   *  without commits since. Empty for any other branch. It is asked for again
+   *  here: the remote can have moved since the rebase. */
+  async #rewrittenLease(git: string, root: string, branch: string, head: string): Promise<readonly string[]> {
+    const rewritten = this.#rewritten.get(rewrittenKey(root, branch))
+    if (rewritten === undefined) return []
+    if ((await this.#run(git, ['merge-base', '--is-ancestor', rewritten, head], root, GIT_TIMEOUT_MS)).exitCode !== 0) return []
+    const lease = await this.#lease(git, root, branch)
+    if (lease === undefined) throw remoteAhead(head)
+    return lease
+  }
+
   /** Pushes `branch` to the branch of its own name and nothing else, whatever
    *  its upstream or `push.default` say. `commit` is what a failure reports as
    *  kept; `options` come from {@link #lease}. */
@@ -811,7 +832,10 @@ export class RepositoryActionService {
     const pushed = await this.#run(git, [
       'push', ...options, ...(published ? [] : ['--set-upstream']), remote, `refs/heads/${branch}:refs/heads/${branch}`,
     ], cwd, REMOTE_TIMEOUT_MS)
-    if (pushed.exitCode === 0) return
+    if (pushed.exitCode === 0) {
+      this.#rewritten.delete(rewrittenKey(cwd, branch))
+      return
+    }
     // Git's two answers to a lease that does not hold; it does not translate them.
     if (/\((?:stale info|remote ref updated since checkout)\)/u.test(pushed.stderr)) {
       throw remoteAhead(commit)

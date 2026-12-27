@@ -483,11 +483,14 @@ export class RepositorySetupService {
             // worktree registration before the lease follows it.
             await this.#run(git, ['worktree', 'prune'], item.root).catch(() => undefined)
           }
+          // Someone removed the folder by hand. That says nothing about the
+          // branch, so it stays while it is the only one with a commit.
+          const keepBranch = !exists && await this.#hasOwnCommits(git, item.root, item.branch)
           // Only once the folder is gone: a sweep that keeps it runs again. Best
           // effort: a Host that cannot archive must not strand the lease.
           await archiveSessions?.(path).catch(() => undefined)
           if (path !== item.path) await archiveSessions?.(item.path).catch(() => undefined)
-          if (item.pluginGeneratedBranch) {
+          if (item.pluginGeneratedBranch && !keepBranch) {
             await this.#run(git, ['branch', '-D', '--', item.branch], item.root).catch(() => undefined)
           }
           changed = true
@@ -769,6 +772,14 @@ export class RepositorySetupService {
     if (!await allIn(['--remotes', ...kept])) {
       throw new RepositorySetupError('unpushed-commits', 'The branch has commits that are neither in the pull request nor on a remote. Nothing was removed. Push or discard them first.')
     }
+  }
+
+  /** Whether a commit is on this branch and on no other ref, local or remote.
+   *  True when Git cannot tell. */
+  async #hasOwnCommits(git: string, root: string, branch: string): Promise<boolean> {
+    const ref = `refs/heads/${branch}`
+    const own = await this.#run(git, ['rev-list', '--max-count=1', ref, '--not', `--exclude=${ref}`, '--all'], root)
+    return own.exitCode !== 0 || own.lossy || own.stdout.trim().length > 0
   }
 
   async #repositoryRoot(git: string, cwd: string): Promise<string> {
