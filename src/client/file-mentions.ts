@@ -58,16 +58,15 @@ export function sessionFileAddress(sessionId: string, path: string): string {
 
 /** The Host's `workspaceFiles.stat`: DSH 0.4.0-alpha.2 takes a location, an
  *  earlier Host a path. */
-export type FileStat = (sessionId: string, file: string | { path: string }) => Promise<{ ok: boolean }>
+export type FileStat = (sessionId: string, file: string | { path: string }) =>
+  Promise<{ ok: boolean; error?: { code: string } }>
 
-/** Whether the Session's Host has a regular file at this absolute path. The
- *  form that the Host does not know fails on the page, without a request. */
+/** Whether the Session's Host has a regular file at this absolute path. A Host
+ *  answers a form that it does not know with `gateway/input-invalid`. */
 export async function fileExists(stat: FileStat, sessionId: string, path: string): Promise<boolean> {
-  try {
-    return (await stat(sessionId, { path })).ok
-  } catch {
-    return (await stat(sessionId, path)).ok
-  }
+  const result = await stat(sessionId, { path })
+  if (result.ok || result.error?.code !== 'gateway/input-invalid') return result.ok
+  return (await stat(sessionId, path)).ok
 }
 
 /** A path from prose as an absolute path; relative ones start at the

@@ -30,19 +30,22 @@ describe('inline-code file mentions', () => {
   })
 
   it('asks a Host that takes a location and one that takes a path', async () => {
-    // Each Host's client refuses the other form before it sends anything.
-    const byLocation = async (_session: string, file: string | { path: string }) => {
-      if (typeof file === 'string') throw new TypeError('expected object')
-      return { ok: file.path === '/work/yes' }
+    const host = (known: 'object' | 'string') => {
+      const asked: unknown[] = []
+      return { asked, stat: async (_session: string, file: string | { path: string }) => {
+        asked.push(file)
+        // The gateway answers a wrong argument with a result; the call does not reject.
+        if (typeof file !== known) return { ok: false, error: { code: 'gateway/input-invalid' } }
+        return (typeof file === 'string' ? file : file.path) === '/work/yes' ? { ok: true } : { ok: false, error: { code: 'workspace-file/not-found' } }
+      } }
     }
-    const byPath = async (_session: string, file: string | { path: string }) => {
-      if (typeof file !== 'string') throw new TypeError('expected string')
-      return { ok: file === '/work/yes' }
-    }
-    for (const stat of [byLocation, byPath]) {
-      expect(await fileExists(stat, 's1', '/work/yes')).toBe(true)
-      expect(await fileExists(stat, 's1', '/work/no').catch(() => 'refused')).not.toBe(true)
-    }
+    const later = host('object')
+    expect(await fileExists(later.stat, 's1', '/work/yes')).toBe(true)
+    expect(await fileExists(later.stat, 's1', '/work/no')).toBe(false)
+    expect(later.asked).toEqual([{ path: '/work/yes' }, { path: '/work/no' }])
+    const earlier = host('string')
+    expect(await fileExists(earlier.stat, 's1', '/work/yes')).toBe(true)
+    expect(await fileExists(earlier.stat, 's1', '/work/no')).toBe(false)
   })
 
   it('asks the Host once per path and treats a failed stat as absent', async () => {

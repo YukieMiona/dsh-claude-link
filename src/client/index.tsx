@@ -310,14 +310,19 @@ export function apply(ctx: Context): void {
   // One source per Session: its identity keys every message's lookups, and
   // its cache spares re-asking the Host about a path each render.
   const fileSources = new Map<string, FileMentionSource>()
+  // The Host's own rule (dsh-api-session-controller client/directories.ts):
+  // the projected workingDirectory first; the list row's cwd is often unset.
+  const directoryOf = (sessionId: string): string | undefined => {
+    if (sessions === undefined) return undefined
+    const live: unknown = sessions.binding(sessionId as SessionId)?.session.projections.faceOf('workingDirectory').getSnapshot()
+    return (typeof live === 'string' ? live : undefined) ?? listedDirectory(sessions.list.getSnapshot() as unknown as DirectoryListState, sessionId)
+  }
   const filesFor = (sessionId: string): FileMentionSource | undefined => {
     const workspaceFiles = remote?.workspaceFiles
     if (workspaceFiles === undefined) return undefined
     let source = fileSources.get(sessionId)
     if (source === undefined) {
-      const absolute = (path: string): string | undefined => absolutePath(path, sessions === undefined
-        ? undefined
-        : listedDirectory(sessions.list.getSnapshot() as unknown as DirectoryListState, sessionId))
+      const absolute = (path: string): string | undefined => absolutePath(path, directoryOf(sessionId))
       const exists = cachedExists(file => fileExists((id, target) => workspaceFiles.stat(id, target), sessionId, file))
       source = {
         exists: path => {
@@ -766,12 +771,6 @@ ${error.stack ?? ''}`
         return result.value.records
       },
     })
-    // The Host's own rule (dsh-api-session-controller client/directories.ts):
-    // the projected workingDirectory first; the list row's cwd is often unset.
-    const cwdOf = (sessionId: string): string | undefined => {
-      const live: unknown = sessions.binding(sessionId as SessionId)?.session.projections.faceOf('workingDirectory').getSnapshot()
-      return (typeof live === 'string' ? live : undefined) ?? listedDirectory(sessions.list.getSnapshot() as unknown as DirectoryListState, sessionId)
-    }
     const inputOf = (sessionId: string) => {
       const scope = sessions.scope(sessionId as SessionId)
       return scope === undefined ? undefined : sessionInput(conversation, scope)
@@ -779,7 +778,7 @@ ${error.stack ?? ''}`
     const setDraft = (sessionId: string, text: string): void => { inputOf(sessionId)?.setDraft(text) }
     const search = createOverlayChannel()
     const readHistory = (sessionId: string): AsyncIterable<readonly string[]> | undefined => {
-      const cwd = cwdOf(sessionId)
+      const cwd = directoryOf(sessionId)
       return cwd === undefined ? undefined : history.read(cwd, sessionId)
     }
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({
@@ -808,7 +807,7 @@ ${error.stack ?? ''}`
       owns,
       draft,
       setDraft,
-      cwd: cwdOf,
+      cwd: directoryOf,
       history,
       openSearch: sessionId => { search.open(sessionId) },
       searchBound: () => !desktop(),
