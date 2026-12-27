@@ -500,6 +500,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     ctx.provide(CLAUDE_STEERING_SERVICE, {
       deliver: (sessionId, prompt): ClaudeSteeringOutcome => supervisor.deliverSteering(sessionId, prompt),
     } satisfies ClaudeSteeringService)
+    // tools/result precedes the log commit. A session/event observer cannot
+    // append the outstanding results during publication of another event.
+    ctx.effect(() => ctx.on('tools/result', exec => {
+      if (exec.agent !== undefined && exec.parent === undefined) supervisor.dshToolResult(exec.agent, exec.callId)
+    }), 'dsh-claude: close rows before the last proxy result')
     // A row written into a turn DSH already closed corrupts the whole log
     // (2026-12-10). The supervisor stops a running Claude turn's rows when
     // DSH ends the turn they write to.

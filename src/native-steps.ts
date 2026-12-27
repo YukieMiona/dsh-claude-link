@@ -107,13 +107,21 @@ export const proxyResultText = resultText
 
 interface Waiter {
   readonly promise: Promise<ProxyResult>
+  state: 'idle' | 'waiting' | 'resolved'
   resolve(result: ProxyResult): void
 }
 
 function waiter(): Waiter {
   let resolve: (result: ProxyResult) => void = () => undefined
   const promise = new Promise<ProxyResult>(done => { resolve = done })
-  return { promise, resolve }
+  return {
+    promise,
+    state: 'idle',
+    resolve(result) {
+      this.state = 'resolved'
+      resolve(result)
+    },
+  }
 }
 
 /** The root calls that one DSH step waits for: those of one Claude model
@@ -149,8 +157,6 @@ export class NativeSteps {
    *  step; the Host runs the others after it, one by one. */
   readonly #steps: CallGroup[] = []
   readonly #waiters = new Map<string, Waiter>()
-  /** The proxied calls that the Host runs or ran. */
-  readonly #waited = new Set<string>()
   /** Every call this turn sent through the DSH loop. A committed call leaves
    *  `#waiters` but is still drawn by the Host. */
   readonly #drawn = new Set<string>()
@@ -211,11 +217,26 @@ export class NativeSteps {
     if (own.all.size === 0) this.#groups.pop()
   }
 
-  /** Whether the open DSH step has all its results. It ends then, and takes no
-   *  new call until the next step starts. This outlasts the gate, which opens
-   *  after STEP_GATE_TIMEOUT_MS. */
+  /** A step leaves the pending groups when Claude answers it or the Host
+   *  finishes it without dispatch. It takes no new calls even after timeout. */
   get between(): boolean {
-    return this.#steps[0] !== undefined && this.#complete(this.#steps[0])
+    const step = this.#steps[0]
+    return step !== undefined && !this.#groups.includes(step)
+  }
+
+  /** DSH publishes tools/result in call order, even for a pre-execute denial.
+   *  Its last result ends the step without waiting for any remaining rows. */
+  hostResult(toolUseId: string, summary: string): boolean {
+    const step = this.#steps[0]
+    if (step === undefined || step.proxied.at(-1)?.id !== toolUseId) return false
+    if (this.#undrawn?.calls.has(toolUseId) === true) this.#drew()
+    const at = this.#groups.indexOf(step)
+    if (at >= 0) {
+      this.#groups.splice(at, 1)
+      this.#answer(step, { text: summary, isError: true })
+      this.#close()
+    }
+    return true
   }
 
   /** The model response ended: its calls are all known. */
@@ -244,17 +265,18 @@ export class NativeSteps {
     if (this.#steps[0] === group) this.#close()
   }
 
-  /** The Host draws each result at once, and ends the step when it has the
-   *  last one. So results go out while another proxy of the group waits for
-   *  Claude. A call that the Host refused never waits, and holds no step open. */
+  /** Only an outstanding Host wait keeps the step open. If Claude already
+   *  answered every such call, reserve the last one in call order. */
   #answerEarly(group: CallGroup): void {
-    if (group.proxied.some(call => this.#waited.has(call.id) && !group.answered.has(call.id))) this.#answer(group)
+    const waiting = group.proxied.filter(call => this.#waiters.get(call.id)?.state === 'waiting')
+    if (waiting.every(call => group.answered.has(call.id))) waiting.pop()
+    this.#answer(group, undefined, waiting)
   }
 
   /** Give the waiting proxies of a group the results that it has. */
-  #answer(group: CallGroup): void {
-    for (const call of group.proxied) {
-      const result = group.answered.get(call.id)
+  #answer(group: CallGroup, missing?: ProxyResult, calls = group.proxied): void {
+    for (const call of calls) {
+      const result = group.answered.get(call.id) ?? missing
       if (result !== undefined) this.#waiters.get(call.id)?.resolve(result)
     }
   }
@@ -265,12 +287,15 @@ export class NativeSteps {
     if (this.#undrawn?.calls.has(toolUseId) === true) this.#drew()
     const entry = this.#waiters.get(toolUseId)
     if (entry === undefined) return Promise.resolve({ text: this.#settled ?? 'dsh-claude: no Claude Code call has this id', isError: true })
-    this.#waited.add(toolUseId)
-    const group = this.#groups.find(candidate => candidate.all.has(toolUseId))
-    if (group !== undefined) this.#answerEarly(group)
+    if (entry.state === 'idle' && !signal?.aborted) {
+      entry.state = 'waiting'
+      const group = this.#groups.find(candidate => candidate.all.has(toolUseId))
+      if (group !== undefined) this.#answerEarly(group)
+    }
     if (signal === undefined) return entry.promise
     return new Promise<ProxyResult>((resolve, reject) => {
       const abort = (): void => {
+        if (entry.state === 'waiting') entry.state = 'idle'
         const error = new Error('Cancelled with the turn')
         error.name = 'AbortError'
         reject(error)
@@ -325,12 +350,11 @@ export class NativeSteps {
     gate?.open()
   }
 
-  /** The turn is ending: every waiting proxy gets `summary` as a failure,
-   *  and the gate opens. */
+  /** Keep answers held for other calls. Fail only the proxies with no answer. */
   settle(summary: string): void {
     if (this.#settled !== undefined) return
     this.#settled = summary
-    for (const entry of this.#waiters.values()) entry.resolve({ text: summary, isError: true })
+    for (const group of this.#groups) this.#answer(group, { text: summary, isError: true })
     this.#groups.length = 0
     this.#openGate()
   }

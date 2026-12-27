@@ -98,6 +98,47 @@ describe('native steps: grouping', () => {
     expect(native.gate()).toBeDefined()
   })
 
+  it.each([2, 3])('releases ready results in call order as the Host starts %i proxies behind a slow row', async count => {
+    const native = new NativeSteps(new Set(['Bash']), () => undefined)
+    const ids = ['first', 'second', 'third'].slice(0, count)
+    for (const id of ids) native.call(id, 'Bash', {}, 'msg-1')
+    native.call('row', 'mcp__docs__lookup', {}, 'msg-1')
+    native.endMessage()
+    for (const id of [...ids].reverse()) native.result(id, id, false)
+    const seen: string[] = []
+    const waiting = []
+    for (const [index, id] of ids.entries()) {
+      waiting.push(native.wait(id).then(result => { seen.push(result.text) }))
+      await Promise.resolve()
+      expect(seen).toEqual(ids.slice(0, index))
+    }
+    expect(native.between).toBe(false)
+    native.result('row', 'found', false)
+    await Promise.all(waiting)
+    expect(seen).toEqual(ids)
+    expect(native.between).toBe(true)
+    native.release()
+  })
+
+  it('does not count an aborted wait as the proxy that keeps a step open', async () => {
+    const native = new NativeSteps(new Set(['Bash']), () => undefined)
+    for (const id of ['first', 'aborted']) native.call(id, 'Bash', {}, 'msg-1')
+    native.endMessage()
+    const stop = new AbortController()
+    const aborted = native.wait('aborted', stop.signal)
+    stop.abort()
+    await expect(aborted).rejects.toMatchObject({ name: 'AbortError' })
+    const seen: string[] = []
+    const first = native.wait('first').then(result => { seen.push(result.text) })
+    native.result('first', 'listed', false)
+    await Promise.resolve()
+    expect(seen).toEqual([])
+    native.result('aborted', 'cancelled', true)
+    await first
+    expect(seen).toEqual(['listed'])
+    native.release()
+  })
+
   it('keeps a result back while the Host runs no other call of the step', async () => {
     const native = new NativeSteps(new Set(['Bash']), () => undefined)
     for (const id of ['t1', 'refused', 't3']) native.call(id, 'Bash', {}, 'msg-1')
@@ -130,6 +171,22 @@ describe('native steps: grouping', () => {
     native.settle('stopped')
     await expect(native.wait('t1')).resolves.toEqual({ text: 'one', isError: false })
     await expect(native.wait('t2')).resolves.toEqual({ text: 'stopped', isError: true })
+  })
+
+  it.each([false, true])('keeps the last result held for a row when the process ends (error: %s)', async isError => {
+    const native = new NativeSteps(new Set(['Bash']), () => undefined)
+    for (const id of ['first', 'last', 'missing']) native.call(id, 'Bash', {}, 'msg-1')
+    native.call('row', 'mcp__docs__lookup', {}, 'msg-1')
+    native.endMessage()
+    const first = native.wait('first')
+    const last = native.wait('last')
+    native.result('first', 'listed', false)
+    native.result('last', 'output', isError)
+    native.settle('process ended')
+    await expect(first).resolves.toEqual({ text: 'listed', isError: false })
+    await expect(last).resolves.toEqual({ text: 'output', isError })
+    await expect(native.wait('missing')).resolves.toEqual({ text: 'process ended', isError: true })
+    expect(native.gate()).toBeUndefined()
   })
 
   it('answers the proxies only when every root call of the response has its result', async () => {
