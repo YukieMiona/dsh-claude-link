@@ -211,11 +211,26 @@ export class NativeSteps {
     if (own.all.size === 0) this.#groups.pop()
   }
 
-  /** Whether the open DSH step has all its results. It ends then, and takes no
-   *  new call until the next step starts. This outlasts the gate, which opens
-   *  after STEP_GATE_TIMEOUT_MS. */
+  /** A step leaves the pending groups when Claude answers it or the Host
+   *  finishes it without dispatch. It takes no new calls even after timeout. */
   get between(): boolean {
-    return this.#steps[0] !== undefined && this.#complete(this.#steps[0])
+    const step = this.#steps[0]
+    return step !== undefined && !this.#groups.includes(step)
+  }
+
+  /** DSH publishes tools/result in call order, even for a pre-execute denial.
+   *  Its last result ends the step without waiting for any remaining rows. */
+  hostResult(toolUseId: string, summary: string): boolean {
+    const step = this.#steps[0]
+    if (step === undefined || step.proxied.at(-1)?.id !== toolUseId) return false
+    if (this.#undrawn?.calls.has(toolUseId) === true) this.#drew()
+    const at = this.#groups.indexOf(step)
+    if (at >= 0) {
+      this.#groups.splice(at, 1)
+      this.#answer(step, { text: summary, isError: true })
+      this.#close()
+    }
+    return true
   }
 
   /** The model response ended: its calls are all known. */
@@ -252,9 +267,9 @@ export class NativeSteps {
   }
 
   /** Give the waiting proxies of a group the results that it has. */
-  #answer(group: CallGroup): void {
+  #answer(group: CallGroup, missing?: ProxyResult): void {
     for (const call of group.proxied) {
-      const result = group.answered.get(call.id)
+      const result = group.answered.get(call.id) ?? missing
       if (result !== undefined) this.#waiters.get(call.id)?.resolve(result)
     }
   }

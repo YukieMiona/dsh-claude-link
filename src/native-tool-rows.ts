@@ -423,8 +423,14 @@ export class NativeToolRows {
   settle(summary: string): void {
     if (this.#closed) return
     this.#closed = true
+    this.settleStep(summary)
+  }
+
+  /** Close only this step's rows. A later step can still write its own. */
+  settleStep(summary: string): void {
     for (const [toolUseId, callSeq] of [...this.#open]) {
       this.#open.delete(toolUseId)
+      this.#answers.delete(toolUseId)
       const { turn, step } = this.#cursor()
       try {
         this.#session.append([

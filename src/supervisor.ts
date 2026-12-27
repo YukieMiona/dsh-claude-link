@@ -2103,6 +2103,15 @@ export class ClaudeSupervisor {
     else signal.addEventListener('abort', abortListener, { once: true })
   }
 
+  /** The Host can finish every proxy without dispatching one. Close any
+   *  outstanding rows before it commits the last result and ends the step. */
+  dshToolResult(agent: Agent, callId: string): void {
+    const active = this.#entries.get(agent.id as string)?.active
+    const summary = 'DSH ended the step before this tool answered'
+    if (active?.agent !== agent || !active.steps?.hostResult(callId, summary)) return
+    active.rows?.settleStep(summary)
+  }
+
   /** Only the adapter stream that received the calls can claim their answers. */
   proxyResult(agent: Agent, events: AsyncIterable<ClaudeTurnStreamEvent>, toolUseId: string, signal: AbortSignal): Promise<ProxyResult> {
     const turn = this.#nativeTurns.get(agent.id as string)

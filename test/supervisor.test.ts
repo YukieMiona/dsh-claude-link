@@ -6171,7 +6171,7 @@ describe('Claude native steps: Host log', () => {
       rows: (): Row[] => JSON.parse(JSON.stringify(owner.events.filter(event => !event.type.startsWith('plugin:')))),
       /** Read Claude's events up to the calls of one step, and write the rows
        *  of the loop for it: its message, the calls, the results, its end. */
-      runStep: async (step: number, beforeEnd: () => void = () => undefined) => {
+      runStep: async (step: number, beforeEnd: () => void = () => undefined, refused?: string) => {
         for (;;) {
           const next = await iterator.next()
           if (next.done === true) throw new Error('the turn ended before the step')
@@ -6188,7 +6188,11 @@ describe('Claude native steps: Host log', () => {
           }, { surfaceOp: 'append' })
           const seqs = calls.map(({ id, name, arguments: args }) => tail('tool/call', { turn: 1, step, callId: id, name, arguments: args }))
           for (const [at, { id }] of calls.entries()) {
-            const { text, isError } = await runtime.proxyResult(owner.agent, output, id, new AbortController().signal)
+            const { text, isError } = id === refused
+              ? { text: 'Denied before dispatch', isError: true }
+              : await runtime.proxyResult(owner.agent, output, id, new AbortController().signal)
+            // The Host publishes tools/result even if it never called the proxy.
+            runtime.dshToolResult?.(owner.agent, id)
             tail('tool/result', {
               turn: 1,
               step,
@@ -6258,6 +6262,25 @@ describe('Claude native steps: Host log', () => {
     const rows = turn.rows()
     await expect(load(rows)).resolves.toBeUndefined()
     expect(placed(rows, 'tool/call')).toEqual([[1, 'tool-2'], [1, 'tool-1']])
+  })
+
+  it.runIf(existsSync(HOST_ENTRY))('closes an open row when the Host refuses the only proxy before dispatch', async () => {
+    const turn = await start()
+    turn.query.push(call('msg-1', 'command', 'Bash', { command: 'ls' }))
+    turn.query.push(call('msg-1', 'lookup', 'mcp__docs__lookup'))
+    turn.query.push({ type: 'stream_event', event: { type: 'message_delta', delta: {}, usage: { output_tokens: 3 } } } as unknown as SDKMessage)
+    await turn.runStep(1, undefined, 'command')
+    turn.startStep(2)
+    turn.query.push(answer('command', 'listed'))
+    turn.query.push(answer('lookup', 'late'))
+    turn.query.push(call('msg-2', 'next', 'mcp__docs__lookup'))
+    turn.query.push(answer('next', 'found'))
+    await turn.finish(2)
+    const rows = turn.rows()
+    await expect(load(rows)).resolves.toBeUndefined()
+    expect(placed(rows, 'tool/call')).toEqual([[1, 'lookup'], [1, 'command'], [2, 'next']])
+    expect(placed(rows, 'tool/result')).toEqual([[1, 'lookup'], [1, 'command'], [2, 'next']])
+    expect(rows.find(row => row.type === 'tool/result')?.data.message).toMatchObject({ isError: true })
   })
 
   // Claude Code runs a tool while the response still streams: the result of
