@@ -53,6 +53,7 @@ export function parseWorktreeList(output: string): readonly string[] {
 const MAX_TEXT_CHARS = 1_024
 /** Git writes a name outside ASCII as octal escapes unless it is told not to. */
 const PLAIN_NAMES = ['-c', 'core.quotePath=false'] as const
+const CHECKOUT_STATUS = [...PLAIN_NAMES, 'status', '--porcelain=v2', '--branch', '--untracked-files=normal'] as const
 const MAX_CONFLICT_PATHS = 100
 const PULL_REQUEST_FIELDS = 'number,title,url,state,isDraft,reviewDecision,mergeStateStatus,mergedAt,statusCheckRollup,author,createdAt,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles'
 
@@ -534,7 +535,9 @@ export class RepositoryStatusService {
   readonly #cacheTtlMs: number
   readonly #cache = new Map<string, { expiresAt: number; value: Promise<RepositoryStatus> }>()
   readonly #lastReady = new Map<string, RepositoryStatus>()
-  readonly #settled = new Map<string, { expiresAt: number; value: RepositoryStatus }>()
+  readonly #settled = new Map<string, { expiresAt: number; checkout: string; value: RepositoryStatus }>()
+  /** The `git status` output that an inspection was read from. */
+  readonly #readFrom = new WeakMap<RepositoryStatus, string>()
   readonly #worktrees = new Map<string, { expiresAt: number; value: Promise<readonly string[]> }>()
   /** By repository, so that its checkouts share one query. */
   readonly #pullRequests = new Map<string, PullRequestLookup>()
@@ -567,20 +570,32 @@ export class RepositoryStatusService {
   }
 
   /** `inspect` for a checkout the session only passed through. Once its pull
-   *  request is merged and nothing is left uncommitted, nothing about it is
-   *  going to change, yet every sweep paid a git chain and a GitHub call for
-   *  it: nine such checkouts took 34 s. A settled answer is kept for a while;
+   *  request is merged and nothing is left uncommitted, its pull request and
+   *  diff stay the same, yet every sweep paid a git chain and a GitHub call for
+   *  it: nine such checkouts took 34 s. A settled answer is kept for a while,
+   *  as long as one `git status` still finds the same commit and no new work;
    *  an action on the checkout invalidates it like any other. */
   async inspectLinked(root: string, signal?: AbortSignal): Promise<RepositoryStatus> {
     const known = this.#settled.get(root)
-    if (known !== undefined && known.expiresAt > Date.now()) return known.value
+    if (known !== undefined && known.expiresAt > Date.now() && await this.#checkoutState(root) === known.checkout) return known.value
     const status = await this.inspect(root, signal)
-    if (status.status === 'ready' && status.pullRequest?.state === 'merged' && status.dirty !== true) {
-      this.#settled.set(root, { expiresAt: Date.now() + SETTLED_CHECKOUT_TTL_MS, value: status })
+    const checkout = this.#readFrom.get(status)
+    if (checkout !== undefined && status.status === 'ready' && status.pullRequest?.state === 'merged' && status.dirty !== true) {
+      this.#settled.set(root, { expiresAt: Date.now() + SETTLED_CHECKOUT_TTL_MS, checkout, value: status })
     } else {
       this.#settled.delete(root)
     }
     return status
+  }
+
+  /** What `git status` says of a checkout, undefined when it cannot tell. */
+  async #checkoutState(root: string): Promise<string | undefined> {
+    try {
+      const result = await run(this.#runtime, await this.#git(), CHECKOUT_STATUS, root, GIT_TIMEOUT_MS)
+      return result.exitCode === 0 ? result.stdout : undefined
+    } catch {
+      return undefined
+    }
   }
 
   /** One pull request by number, as the checkout-shaped status the panels
@@ -769,7 +784,7 @@ export class RepositoryStatusService {
       if (place === undefined) return { status: 'not-repository', cwd: safeCwd }
       const { root, gitDir, commonDir } = place
       // From the root: git names the paths relative to the folder it runs in, and diffKey reads those files.
-      const statusResult = await run(this.#runtime, git, [...PLAIN_NAMES, 'status', '--porcelain=v2', '--branch', '--untracked-files=normal'], root, GIT_TIMEOUT_MS)
+      const statusResult = await run(this.#runtime, git, CHECKOUT_STATUS, root, GIT_TIMEOUT_MS)
       if (statusResult.exitCode !== 0) return { status: 'unavailable', cwd: safeCwd }
       const status = parseGitStatus(statusResult.stdout)
       if (status.conflicts !== undefined && normalizedPath(cwd) !== normalizedPath(root)) {
@@ -817,7 +832,7 @@ export class RepositoryStatusService {
       const baseBehind = pullRequest?.state === 'open' && pullRequest.baseBranch !== undefined
         ? await against('behind', pullRequest.baseBranch, base => this.#baseBehind(cwd, git, base))
         : undefined
-      return {
+      const inspected: RepositoryStatus = {
         status: 'ready',
         cwd: safeCwd,
         root,
@@ -830,6 +845,8 @@ export class RepositoryStatusService {
         ...(diff === undefined ? {} : { diff }),
         ...(baseBehind === undefined ? {} : { baseBehind }),
       }
+      this.#readFrom.set(inspected, statusResult.stdout)
+      return inspected
     } catch {
       return { status: 'unavailable', cwd: safeCwd }
     }

@@ -5829,7 +5829,8 @@ describe('Claude native steps', () => {
       seen.push(next.value)
       if (next.value.type === 'tool-calls') break
     }
-    expect(seen.filter(event => event.type === 'blocks')).toEqual([{ type: 'blocks', blocks: [{ type: 'text', text: 'Listing first.' }] }])
+    // The Grep row went to the log before the step: the text stands with it.
+    expect(seen.filter(event => event.type === 'blocks')).toEqual([])
     expect(seen.at(-1)).toEqual({ type: 'tool-calls', calls: [{ id: 'tool-1', name: 'bash', arguments: '{"command":"ls -la"}' }] })
     await expect(runtime.proxyResult(owner.agent, output, 'tool-1', new AbortController().signal)).resolves.toEqual({ text: 'listed', isError: false })
     // The Host writes the proxied call itself; only the Grep call has plugin rows.
@@ -5855,6 +5856,36 @@ describe('Claude native steps', () => {
     expect(activities.filter(activity => activity.toolUseId === 'tool-1').map(activity => [activity.kind, activity.renderer, activity.step]))
       .toEqual([['tool-call', 'native', 1], ['tool-result', 'native', 1]])
     expect(activities.some(activity => activity.step === 2)).toBe(true)
+    await runtime.dispose()
+  })
+
+  it('puts a question below the texts before it, also with a held call between them', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create, 4, 60_000, undefined, 'native')
+    Object.assign(configs.get(runtime)!, { nativeToolRows: () => ({ ok: true, reason: '' }) })
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'ask me', proxiedTools: new Set(['TaskCreate']) })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(delta('First text.'))
+    query.push({ type: 'assistant', message: { id: 'msg-1', role: 'assistant', content: [{ type: 'thinking', thinking: 'Weigh both.' }] } } as unknown as SDKMessage)
+    query.push(delta('Second text.'))
+    query.push(assistantCall('msg-1', 'tool-1', 'TaskCreate', { subject: 'Check' }))
+    query.push(delta('Third text.'))
+    query.push(assistantCall('msg-1', 'tool-2', 'AskUserQuestion', { questions: [{ question: 'Which?', header: 'Files', multiSelect: false, options: [{ label: 'A', description: 'a' }, { label: 'B', description: 'b' }] }] }))
+    query.push(toolResultFor('tool-1', 'created'))
+    const seen: ClaudeTurnStreamEvent[] = []
+    const iterator = output[Symbol.asyncIterator]()
+    for (;;) {
+      const next = await iterator.next()
+      expect(next.done).toBe(false)
+      seen.push(next.value)
+      if (next.value.type === 'tool-calls') break
+    }
+    const written = owner.events.flatMap(event => event.type !== 'assistant/message' ? [] : (event.data as { message: { content: { type: string; text?: string; name?: string }[] } }).message.content.map(block => block.text ?? block.name))
+    expect(written).toEqual(['First text.', 'Weigh both.', 'Second text.', 'Third text.', 'ask_user_question'])
+    // The step that follows holds the call only: nothing is drawn twice.
+    expect(seen.filter(event => event.type === 'blocks')).toEqual([])
     await runtime.dispose()
   })
 
@@ -5901,6 +5932,34 @@ describe('Claude native steps', () => {
     expect(usageOf(await step())).toEqual([
       { type: 'usage', usage: { inputTokens: 2, outputTokens: 0, cacheReadTokens: 58_000, cacheCreationTokens: 100 } },
     ])
+    await runtime.dispose()
+  })
+
+  it('ends a turn with the size of the conversation that its last compaction left', async () => {
+    const transport = factory()
+    const runtime = supervisor(transport.create)
+    const compaction = (postTokens?: number) => ({
+      type: 'system', subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'auto', pre_tokens: 650_000, ...(postTokens === undefined ? {} : { post_tokens: postTokens }) },
+    }) as unknown as SDKMessage
+    const request = (cached: number) => ({
+      type: 'stream_event', parent_tool_use_id: null,
+      event: { type: 'message_delta', usage: { input_tokens: 2, output_tokens: 40, cache_read_input_tokens: cached } },
+    }) as unknown as SDKMessage
+    const lastUsage = async (...messages: readonly SDKMessage[]) => {
+      const { agent } = fakeAgent(`session-${transport.queries.length + 1}`)
+      const output = await runtime.runTurn({ agent, prompt: 'work' })
+      const query = transport.queries.at(-1)!
+      for (const message of [init(), ...messages, result('done')]) query.push(message)
+      return (await collect(output)).filter(event => event.type === 'usage').at(-1)?.usage
+    }
+    expect(await lastUsage(request(650_000), compaction(36_000))).toMatchObject({ inputTokens: 36_000 })
+    expect(await lastUsage(request(650_000), compaction(36_000))).not.toHaveProperty('cacheReadTokens')
+    // A turn that is only the compaction has no request of its own.
+    expect(await lastUsage(compaction(36_000))).toMatchObject({ inputTokens: 36_000 })
+    // A request after it knows better, and a CLI that gives no size changes nothing.
+    expect(await lastUsage(request(650_000), compaction(36_000), request(97_000))).toMatchObject({ cacheReadTokens: 97_000 })
+    expect(await lastUsage(request(650_000), compaction())).toMatchObject({ cacheReadTokens: 650_000 })
     await runtime.dispose()
   })
 
@@ -6006,7 +6065,7 @@ describe('Claude native steps', () => {
   })
 
   // Prose before a call that does not go through the DSH loop is logged at the
-  // call; the rest of the step's prose is logged when the step ends.
+  // call, in the order Claude wrote it; the rest of the step's prose is logged when the step ends.
   it.each([
     ['thinking stands between two texts', [
       delta('I will read the config.'),
@@ -6024,7 +6083,7 @@ describe('Claude native steps', () => {
       assistantCall('one', 'lookup', 'mcp__docs__lookup', {}),
       toolResultFor('list', 'ok'),
       toolResultFor('lookup', 'ok'),
-    ], ['Also asking the docs.', 'Listing the files.']],
+    ], ['Listing the files.', 'Also asking the docs.']],
   ])('repeats no drawn prose after a restart when %s', async (_, stepOne, logged) => {
     const transport = factory()
     const { agent, events: log } = fakeAgent()

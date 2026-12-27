@@ -146,7 +146,7 @@ async function world(branches: readonly string[]) {
     const git = started.filter(argv => argv[0] === 'git')
     return { gh: started.length - git.length, git: git.length, diff: git.filter(argv => argv.includes('diff')).length }
   }
-  return { root, checkouts, git, pulls, network, runtime, service, sweep, count }
+  return { root, checkouts, git, pulls, network, runtime, started, service, sweep, count }
 }
 
 const BRANCHES = Array.from({ length: 12 }, (_, index) => `feature/${index + 1}`)
@@ -214,6 +214,42 @@ describe('the diff of a checkout whose pull request is merged', () => {
     expect(await repo.diff()).toMatchObject({ additions: 1, files: 1, patch: expect.stringContaining('+fifth') })
     await appendFile(join(repo.path, 'b.txt'), 'sixth\n')
     expect(await repo.diff()).toMatchObject({ additions: 2, files: 1 })
+  })
+
+  it('shows new work in a checkout of the session without an action on it', async () => {
+    const repo = await landed()
+    const shown = async () => (await repo.sweep()).get('one')
+    expect(await shown()).toMatchObject({ dirty: false, diff: { additions: 0, files: 0 } })
+    await appendFile(join(repo.path, 'b.txt'), 'fifth\n')
+    expect(await shown()).toMatchObject({ dirty: true, diff: { additions: 1, files: 1 } })
+    repo.git(repo.path, 'commit', '-qam', 'after the merge')
+    expect(await shown()).toMatchObject({ dirty: false, diff: { additions: 1, files: 1, patch: expect.stringContaining('+fifth') } })
+    repo.git(repo.path, 'switch', '-qc', 'two')
+    expect(await shown()).toMatchObject({ branch: 'two' })
+  })
+
+  it('does not take the work that arrives during an inspection for an unchanged checkout', async () => {
+    const repo = await landed()
+    let open = () => {}
+    repo.network.gate = new Promise(resolve => { open = resolve })
+    const first = repo.sweep()
+    // The status is read by now: the query for the pull request follows it.
+    await expect.poll(() => repo.started.some(argv => argv[0] === 'gh')).toBe(true)
+    await appendFile(join(repo.path, 'b.txt'), 'fifth\n')
+    repo.git(repo.path, 'commit', '-qam', 'during the inspection')
+    open()
+    await first
+    expect((await repo.sweep()).get('one')?.diff).toMatchObject({ additions: 1, files: 1 })
+  })
+
+  it('costs one Git process and no query while nothing changes, until an action on it', async () => {
+    const repo = await landed()
+    const first = await repo.sweep()
+    let second: ReadonlyMap<string, RepositoryStatus> = new Map()
+    expect(await repo.count(async () => { second = await repo.sweep() })).toEqual({ gh: 0, git: 1, diff: 0 })
+    expect(second).toEqual(first)
+    repo.service.invalidate(repo.path)
+    expect((await repo.count(repo.sweep)).gh).toBe(1)
   })
 
   it('compares a new branch that has the name of a merged one with its base', async () => {

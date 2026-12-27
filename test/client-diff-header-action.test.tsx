@@ -84,6 +84,29 @@ describe('Claude diff header action', () => {
     expect(render(true, undefined, { additions: 0, deletions: 0 }, [{ additions: 1, deletions: 0 }])).toContain('data-counts="true"')
   })
 
+  it('leaves out a merged pull request that no checkout sits on, and counts an open one', () => {
+    const counts = (state: 'open' | 'merged', pullRequestOnly: boolean) => {
+      const snapshot: ClaudeClientProjection = {
+        ...EMPTY_CLAUDE_PROJECTION,
+        owned: true,
+        repository: { status: 'ready', cwd: '/repo', root: '/repo', diff: { additions: 2, deletions: 1, files: 1, truncated: false } },
+        repositories: [{
+          status: 'ready', cwd: '/repo', pullRequestOnly,
+          pullRequest: { number: 7, title: 't', url: 'https://github.com/o/r/pull/7', state, draft: false, review: 'none', checks: 'none' },
+          diff: { additions: 500, deletions: 40, files: 9, truncated: false },
+        }],
+      }
+      return renderToStaticMarkup(<ClaudeDiffHeaderAction
+        t={t} sessionId="session-1" toggleDiff={vi.fn()} diffOpen={new PanelOpenStore().sourceFor('session-1')}
+        useClaudeProjection={selector => selector(snapshot)}
+      />).match(/[+−]\d+/gu)
+    }
+    expect(counts('merged', true)).toEqual(['+2', '−1'])
+    expect(counts('open', true)).toEqual(['+502', '−41'])
+    // What a merged checkout reports came after its merge.
+    expect(counts('merged', false)).toEqual(['+502', '−41'])
+  })
+
   it('stays a bare glyph while the branch carries no changes', () => {
     const markup = render(true, undefined, { additions: 0, deletions: 0 })
 

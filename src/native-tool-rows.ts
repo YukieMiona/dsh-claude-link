@@ -230,9 +230,11 @@ export class NativeToolRows {
     return this.#drawn.has(toolUseId)
   }
 
-  /** Announce and write one root tool call. Returns whether it was written. */
-  call(toolUseId: string, toolName: string, input: unknown, prose: readonly ProseBlock[] = []): boolean {
-    if (!this.#takesCalls || PLUGIN_DRAWN_TOOLS.has(toolName) || this.#open.has(toolUseId)) return false
+  /** Announce and write one root tool call. Returns 'row' when it was written;
+   *  'prose' when only the records of the prose before it were, so the prose is
+   *  drawn and must not go out again; 'none' when nothing was. */
+  call(toolUseId: string, toolName: string, input: unknown, prose: readonly ProseBlock[] = []): 'row' | 'prose' | 'none' {
+    if (!this.#takesCalls || PLUGIN_DRAWN_TOOLS.has(toolName) || this.#open.has(toolUseId)) return 'none'
     const { turn, step } = this.#cursor()
     const callId = ToolCallId(toolUseId)
     const name = hostToolName(toolName)
@@ -269,10 +271,10 @@ export class NativeToolRows {
       if (call === undefined) throw new Error('tool/call row was not written')
       this.#open.set(toolUseId, call.seq)
       this.#drawn.add(toolUseId)
-      return true
+      return 'row'
     } catch {
       this.#broken = true
-      return false
+      return recorded ? 'prose' : 'none'
     }
   }
 
