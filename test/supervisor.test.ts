@@ -6065,7 +6065,7 @@ describe('Claude native steps', () => {
   })
 
   // Prose before a call that does not go through the DSH loop is logged at the
-  // call; the rest of the step's prose is logged when the step ends.
+  // call, in the order Claude wrote it; the rest of the step's prose is logged when the step ends.
   it.each([
     ['thinking stands between two texts', [
       delta('I will read the config.'),
@@ -6083,7 +6083,7 @@ describe('Claude native steps', () => {
       assistantCall('one', 'lookup', 'mcp__docs__lookup', {}),
       toolResultFor('list', 'ok'),
       toolResultFor('lookup', 'ok'),
-    ], ['Also asking the docs.', 'Listing the files.']],
+    ], ['Listing the files.', 'Also asking the docs.']],
   ])('repeats no drawn prose after a restart when %s', async (_, stepOne, logged) => {
     const transport = factory()
     const { agent, events: log } = fakeAgent()
