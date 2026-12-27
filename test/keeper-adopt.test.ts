@@ -51,7 +51,14 @@ class FakeQuery extends AsyncQueue<SDKMessage> {
     this.process = options.spawnClaudeCodeProcess!({
       command: process.execPath, args: [script], cwd: '/', env: { PATH: process.env.PATH ?? '' }, signal: new AbortController().signal,
     } as SpawnOptions) as KeeperClaudeProcess
-    void (async () => { for await (const message of input) this.sent.push(message) })()
+
+    // After disposal, the next read rejects with the supervisor's abort.
+    const read = async () => {
+      for await (const message of input) this.sent.push(message)
+    }
+    void read().catch((error: unknown) => {
+      if (!this.closed || !(error instanceof Error) || error.name !== 'AbortError') throw error
+    })
   }
 
   // The SDK closes the CLI's stdin when the query closes.
@@ -80,7 +87,8 @@ afterEach(async () => {
         }
       }
     }
-    rmSync(root, { recursive: true, force: true })
+    // A keeper that is ending can still write its exit record while this deletes.
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -94,6 +102,8 @@ interface HarnessOptions {
   /** The wait for a reattached turn's DSH turn (120 s in production). */
   readonly scheduledTurnAdoptionTimeoutMs?: number
   readonly regionGate?: RegionGate
+  /** Unload in the state the test holds, also when a keeper is still starting. */
+  readonly unloadAtOnce?: boolean
 }
 
 function harness(root: string, hostStopping = false, harnessOptions: HarnessOptions = {}) {
@@ -146,6 +156,11 @@ function harness(root: string, hostStopping = false, harnessOptions: HarnessOpti
     hostStopping: () => hostStopping,
     logger: { warn: message => { warnings.push(message) } },
   })
+  // A keeper that has not written its record yet cannot be found by the next
+  // Host. A real restart leaves it seconds; these tests leave it none.
+  const dispose = supervisor.dispose.bind(supervisor)
+  const ready = (): boolean => harnessOptions.unloadAtOnce === true || queries.every(query => query.closed || readKeeperInfo(query.process.dir) !== undefined)
+  supervisor.dispose = () => (ready() ? dispose() : until(ready, 3_000).catch(() => undefined).then(dispose))
   supervisors.push(supervisor)
   return { supervisor, queries, agent, followups, warnings, events, sidecar }
 }
@@ -542,9 +557,13 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     await until(() => first.queries.length === 1)
     first.queries[0]!.push(init)
     await until(() => first.queries[0]!.sent.length === 1)
-    for (let index = 0; index < MAX_UNREAD_STEERED_PROMPTS; index += 1) first.supervisor.deliverSteering(first.agent.id as string, `notice ${index}`)
-    expect(first.supervisor.canSteer(first.agent.id as string)).toBe(false)
+
+    // Have the keeper ready before the burst so the unload interrupts the input reader.
     await until(() => readKeeperInfo(first.queries[0]!.process.dir) !== undefined)
+
+    for (let index = 0; index < MAX_UNREAD_STEERED_PROMPTS; index += 1) first.supervisor.deliverSteering(first.agent.id as string, `notice ${index}`)
+
+    expect(first.supervisor.canSteer(first.agent.id as string)).toBe(false)
     await first.supervisor.dispose()
     await drain(await turn).catch(() => undefined)
 
@@ -1084,7 +1103,7 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
   ] as const)('when %s before %s of a session reached Claude, sends it once after the restart', async (_end, _prompt, stopping, answeredBefore) => {
     const root = fixtureRoot()
     const log = sessionLog()
-    const first = harness(root, stopping, { events: log.events })
+    const first = harness(root, stopping, { events: log.events, unloadAtOnce: true })
     const history: unknown[] = []
     if (answeredBefore) {
       history.push(log.say('q-1', 'q'))
