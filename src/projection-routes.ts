@@ -351,12 +351,21 @@ export function registerClaudeProjectionRoute(
     })
     res.flushHeaders?.()
     let closed = false
+    // Settles when the page is gone, or when a write throws. Either way the
+    // timer and the subscriptions below end with the carrier.
+    let close: () => void = () => undefined
+    const closing = new Promise<void>(resolve => {
+      close = () => {
+        closed = true
+        resolve()
+      }
+    })
     const writeLine = (value: unknown): void => {
       if (closed) return
       try {
         res.write(`${JSON.stringify(value)}\n`)
       } catch {
-        closed = true
+        close()
       }
     }
     const metas = new Map<string, ProjectionMeta>()
@@ -536,18 +545,12 @@ export function registerClaudeProjectionRoute(
     // the previous hand-written `res.on('close')` was attached only after the
     // first metadata probe resolved, so a client that gave up during that
     // window left the interval and every subscription running for good.
-    await new Promise<void>(resolve => {
-      const finish = (): void => {
-        if (closed) return
-        closed = true
-        clearInterval(timer)
-        for (const unsubscribe of unsubscribes) unsubscribe()
-        info(`dsh-claude: projection stream closed after ${textDeltas} text deltas`)
-        resolve()
-      }
-      if (io.signal.aborted) finish()
-      else io.signal.addEventListener('abort', finish, { once: true })
-    })
+    if (io.signal.aborted) close()
+    else io.signal.addEventListener('abort', close, { once: true })
+    await closing
+    clearInterval(timer)
+    for (const unsubscribe of unsubscribes) unsubscribe()
+    info(`dsh-claude: projection stream closed after ${textDeltas} text deltas`)
   }
 
   registerPluginRoute(ctx, {

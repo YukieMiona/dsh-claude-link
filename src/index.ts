@@ -627,6 +627,14 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         mountWhenPresetSettles(agent, true)
         return undefined
       })
+      // A resumed session gets a new agent. Release the old agent and its log
+      // even when its own context already stopped the metadata effect.
+      const stopDisposed = ctx.on('agent/disposed', async ({ agent }) => {
+        pending.delete(agent)
+        const dispose = mounted.get(agent)
+        mounted.delete(agent)
+        await dispose?.()
+      })
       // Belt and suspenders: the session records its preset selection as a
       // durable event, which agent-presets republishes as agent-preset/selected.
       // agent-preset/selected is emitted by dsh-agent-preset-registry but is not part
@@ -640,6 +648,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       for (const agent of ctx.agents.list()) mountWhenPresetSettles(agent, false)
       return async () => {
         stopCreated()
+        stopDisposed()
         stopSelected()
         pending.clear()
         await Promise.allSettled([...mounted.values()].map(dispose => dispose()))
