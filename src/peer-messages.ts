@@ -25,7 +25,7 @@ export interface PeerMessage {
 interface Followed {
   /** Lines written before this are history, also in a file that a fork copied. */
   readonly since: number
-  file?: TranscriptFile
+  file?: TranscriptFile | undefined
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
