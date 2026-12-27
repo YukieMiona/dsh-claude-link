@@ -943,6 +943,22 @@ declare class ClaudeSupervisor {
   /** Settles once the turn that is being prepared for this session has given
    *  Claude its prompt, or ended without it. Undefined when there is none. */
   turnPrepared(sessionId: string): Promise<void> | undefined;
+  /** Settles when Claude can read a message that joins the turn: the response
+   *  it writes now called tools, and its prose and calls are in the log.
+   *  Undefined when a message can go out at once.
+   *
+   *  Claude Code reads a steered message between two requests. A message
+   *  recorded while a response still streams stood above that response, which
+   *  is logged at its end, and read as the question it answers.
+   *
+   *  A response without a tool call can be the last one of the turn. Claude
+   *  Code can write its result before it reads a message that goes out then,
+   *  and it answers that message in a turn that no DSH turn draws. So this
+   *  stays unsettled: the message waits in the inbox, and the Host takes it
+   *  when the turn completes. After a failure or a Stop it stays there as
+   *  pending. If a Stop hook continues the turn, the next response decides.
+   *  While the turn waits on background tasks, the result settles it. */
+  responseEnd(sessionId: string): Promise<void> | undefined;
   canSteer(sessionId: string): boolean;
   /** Start the schedules an earlier run saved.
    *
