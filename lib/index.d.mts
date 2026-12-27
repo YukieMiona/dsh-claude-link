@@ -1000,6 +1000,9 @@ declare class ClaudeSupervisor {
    *  turn. Moves the turn's cursor to that step and lets the pump go on.
    *  Returns false when no native-step turn is running for the agent. */
   continueTurn(agent: Agent, signal?: AbortSignal): boolean;
+  /** The Host can finish every proxy without dispatching one. Close any
+   *  outstanding rows before it commits the last result and ends the step. */
+  dshToolResult(agent: Agent, callId: string): void;
   /** Only the adapter stream that received the calls can claim their answers. */
   proxyResult(agent: Agent, events: AsyncIterable<ClaudeTurnStreamEvent>, toolUseId: string, signal: AbortSignal): Promise<ProxyResult>;
   consumedStep(agent: Agent, events: AsyncIterable<ClaudeTurnStreamEvent>, callIds: readonly string[]): void;
