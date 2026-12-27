@@ -107,13 +107,21 @@ export const proxyResultText = resultText
 
 interface Waiter {
   readonly promise: Promise<ProxyResult>
+  state: 'idle' | 'waiting' | 'resolved'
   resolve(result: ProxyResult): void
 }
 
 function waiter(): Waiter {
   let resolve: (result: ProxyResult) => void = () => undefined
   const promise = new Promise<ProxyResult>(done => { resolve = done })
-  return { promise, resolve }
+  return {
+    promise,
+    state: 'idle',
+    resolve(result) {
+      this.state = 'resolved'
+      resolve(result)
+    },
+  }
 }
 
 /** The root calls that one DSH step waits for: those of one Claude model
@@ -149,8 +157,6 @@ export class NativeSteps {
    *  step; the Host runs the others after it, one by one. */
   readonly #steps: CallGroup[] = []
   readonly #waiters = new Map<string, Waiter>()
-  /** The proxied calls that the Host runs or ran. */
-  readonly #waited = new Set<string>()
   /** Every call this turn sent through the DSH loop. A committed call leaves
    *  `#waiters` but is still drawn by the Host. */
   readonly #drawn = new Set<string>()
@@ -259,16 +265,17 @@ export class NativeSteps {
     if (this.#steps[0] === group) this.#close()
   }
 
-  /** The Host draws each result at once, and ends the step when it has the
-   *  last one. So results go out while another proxy of the group waits for
-   *  Claude. A call that the Host refused never waits, and holds no step open. */
+  /** Only an outstanding Host wait keeps the step open. If Claude already
+   *  answered every such call, reserve the last one in call order. */
   #answerEarly(group: CallGroup): void {
-    if (group.proxied.some(call => this.#waited.has(call.id) && !group.answered.has(call.id))) this.#answer(group)
+    const waiting = group.proxied.filter(call => this.#waiters.get(call.id)?.state === 'waiting')
+    if (waiting.every(call => group.answered.has(call.id))) waiting.pop()
+    this.#answer(group, undefined, waiting)
   }
 
   /** Give the waiting proxies of a group the results that it has. */
-  #answer(group: CallGroup, missing?: ProxyResult): void {
-    for (const call of group.proxied) {
+  #answer(group: CallGroup, missing?: ProxyResult, calls = group.proxied): void {
+    for (const call of calls) {
       const result = group.answered.get(call.id) ?? missing
       if (result !== undefined) this.#waiters.get(call.id)?.resolve(result)
     }
@@ -280,12 +287,15 @@ export class NativeSteps {
     if (this.#undrawn?.calls.has(toolUseId) === true) this.#drew()
     const entry = this.#waiters.get(toolUseId)
     if (entry === undefined) return Promise.resolve({ text: this.#settled ?? 'dsh-claude: no Claude Code call has this id', isError: true })
-    this.#waited.add(toolUseId)
-    const group = this.#groups.find(candidate => candidate.all.has(toolUseId))
-    if (group !== undefined) this.#answerEarly(group)
+    if (entry.state === 'idle' && !signal?.aborted) {
+      entry.state = 'waiting'
+      const group = this.#groups.find(candidate => candidate.all.has(toolUseId))
+      if (group !== undefined) this.#answerEarly(group)
+    }
     if (signal === undefined) return entry.promise
     return new Promise<ProxyResult>((resolve, reject) => {
       const abort = (): void => {
+        if (entry.state === 'waiting') entry.state = 'idle'
         const error = new Error('Cancelled with the turn')
         error.name = 'AbortError'
         reject(error)
