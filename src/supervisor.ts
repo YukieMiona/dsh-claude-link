@@ -3826,9 +3826,9 @@ export class ClaudeSupervisor {
           // the prose left to that step, a question stood above the texts
           // that came before it.
           const prose = [...active.stepProse, ...active.segment]
-          const hostRow = active.rows?.call(message.toolUseId, message.toolName, message.input, prose) === true
-          if (hostRow) active.steps?.rowWritten(message.toolUseId)
-          const placed = hostRow ? 'row' : active.rows?.anchor(message.toolUseId, message.toolName, prose) ?? 'none'
+          const hostRow = active.rows?.call(message.toolUseId, message.toolName, message.input, prose) ?? 'none'
+          if (hostRow === 'row') active.steps?.rowWritten(message.toolUseId)
+          const placed = hostRow !== 'none' ? hostRow : active.rows?.anchor(message.toolUseId, message.toolName, prose) ?? 'none'
           if (placed !== 'none') {
             active.stepProse.length = 0
             active.segment.length = 0

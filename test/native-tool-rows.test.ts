@@ -63,7 +63,7 @@ describe('native tool rows', () => {
   it('announces each call in its own assistant message before the tool/call row', () => {
     const session = recordingSession()
     const rows = new NativeToolRows(session, cursor, source)
-    expect(rows.call('toolu_1', 'Bash', { command: 'ls' })).toBe(true)
+    expect(rows.call('toolu_1', 'Bash', { command: 'ls' })).toBe('row')
     const [announce, call] = session.rows
     expect(announce?.type).toBe('assistant/message')
     expect(announce?.opts).toEqual({ surfaceOp: 'append' })
@@ -82,7 +82,7 @@ describe('native tool rows', () => {
     const before = session.rows.length
     rows.detach()
     expect(rows.writing).toBe(false)
-    expect(rows.call('toolu_2', 'Read', { file_path: '/a' })).toBe(false)
+    expect(rows.call('toolu_2', 'Read', { file_path: '/a' })).toBe('none')
     expect(rows.result('toolu_1', 'late', false)).toBe(false)
     rows.settle('turn over')
     expect(session.rows).toHaveLength(before)
@@ -126,9 +126,9 @@ describe('native tool rows', () => {
   it('stops writing after a failed write and leaves the rest to the caller', () => {
     const session = recordingSession(0)
     const rows = new NativeToolRows(session, cursor, source)
-    expect(rows.call('toolu_1', 'Bash', {})).toBe(false)
+    expect(rows.call('toolu_1', 'Bash', {})).toBe('none')
     expect(rows.writing).toBe(false)
-    expect(rows.call('toolu_2', 'Bash', {})).toBe(false)
+    expect(rows.call('toolu_2', 'Bash', {})).toBe('none')
   })
 
   // The web client holds the marked rows back until a reload; a plugin
@@ -150,6 +150,15 @@ describe('native tool rows', () => {
     const marks = session.rows.filter(row => row.type === 'assistant/message')
       .map(row => (row.data.message as { source: Record<string, unknown> }).source.dshClaudeProse)
     expect(marks).toEqual([{ at: 0, of: 2, record: true }, { at: 1, of: 2, record: true }, undefined])
+  })
+
+  it('reports drawn prose when the rows are refused after its records, so the prose is not sent again', () => {
+    const records: unknown[] = []
+    const rows = new NativeToolRows(recordingSession(0), cursor, source, (_type, data) => records.push(data))
+    expect(rows.call('toolu_1', 'Bash', {}, [{ type: 'text', text: 'Listing first.' }])).toBe('prose')
+    expect(records).toHaveLength(1)
+    expect(rows.call('toolu_2', 'Bash', {}, [{ type: 'text', text: 'Again.' }])).toBe('none')
+    expect(records).toHaveLength(1)
   })
 
   it('lets the rows draw themselves once a record is refused', () => {
@@ -239,7 +248,7 @@ describe('native tool rows', () => {
     const session = recordingSession()
     const rows = new NativeToolRows(session, cursor, source)
     for (const name of ['Task', 'Agent', 'Workflow']) {
-      expect(rows.call(`toolu_${name}`, name, {})).toBe(false)
+      expect(rows.call(`toolu_${name}`, name, {})).toBe('none')
       expect(rows.draws(name)).toBe(false)
     }
     expect(session.rows).toEqual([])
