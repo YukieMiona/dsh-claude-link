@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -585,10 +586,17 @@ describe('stopped operation resolution', () => {
       ...lease,
       { stdout: '' },
       { stdout: `${head}\n` },
+      at(head),
       { stdout: 'feature/actions\n' },
       published, at(head),
       { stdout: '' },
     ])
+    // Git clears its state when the rebase is done.
+    const answer = fake.spawn.getMockImplementation()!
+    fake.spawn.mockImplementation(spec => {
+      if (spec.argv.includes('--continue')) rmSync(join(gitDir, 'rebase-merge'), { recursive: true })
+      return answer(spec)
+    })
     const service = new RepositoryActionService(fake, async () => 'claude')
     // No preview: a stopped rebase detaches HEAD, which the preview refuses.
     await expect(service.execute('C:/repo', {
