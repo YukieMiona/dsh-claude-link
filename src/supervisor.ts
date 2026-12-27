@@ -26,7 +26,7 @@ import { AsyncQueue } from './async-queue.ts'
 import { terminalCommand } from './claude-setup.ts'
 import { signInHelp } from './setup-help.ts'
 import { isGatewayModel } from './magpie.ts'
-import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode } from './constants.ts'
+import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode } from './constants.ts'
 import {
   currentClaudeActivityCursor,
   latestTurnStarted,
@@ -955,8 +955,9 @@ function pluginDrawnUnderNative(activity: ClaudeActivityInput, rows: NativeToolR
   return ((activity.kind === 'tool-call' || activity.kind === 'tool-result') && !drew)
     || (activity.kind === 'permission' && activity.toolUseId !== undefined && !permissionDrawn)
     || (activity.kind === 'subagent' && activity.parentToolUseId !== undefined)
-    // The Host never gets a message that Claude Code received by itself.
-    || (activity.kind === 'steering' && activity.title === PEER_MESSAGE_TITLE)
+    // The Host draws only the messages that went through it: not one that
+    // Claude Code received by itself, nor notes from the plan panel.
+    || (activity.kind === 'steering' && (activity.title === PEER_MESSAGE_TITLE || activity.title === PLAN_FEEDBACK_TITLE))
 }
 
 /** The row a plugin-drawn activity shows as, for row records: the same rows
