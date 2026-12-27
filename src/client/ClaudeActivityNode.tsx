@@ -509,6 +509,48 @@ export function ClaudeTranscriptToolItem({ tool, t, onBackground }: { tool: Clau
   )
 }
 
+/** The target and the text of a SendMessage call. Undefined for a protocol
+ *  message, which has no text. */
+function sentMessage(tool: ClaudeTranscriptTool): { to: string; message: string } | undefined {
+  if (tool.toolName !== 'SendMessage') return undefined
+  const input = record(parsedValue(tool.input))
+  const to = text(input?.to)
+  const message = text(input?.message)
+  return to === undefined || message === undefined ? undefined : { to, message }
+}
+
+/** A message to another session, drawn as the received one is. */
+function SentMessageRow({ tool, to, message, t }: { tool: ClaudeTranscriptTool; to: string; message: string; t: Translate }) {
+  const [open, setOpen] = useState(false)
+  const output = record(parsedValue(tool.output))
+  const failed = tool.isError === true || tool.phase === 'failed' || output?.success === false
+  const running = !failed && (tool.phase === 'started' || tool.phase === 'updated')
+  return (
+    <DisclosureRow
+      rowClassName="dsh-claude-flow-row"
+      leadingClassName="dsh-claude-flow-leading"
+      titleClassName="dsh-claude-flow-title"
+      chevronClassName="dsh-claude-flow-chevron"
+      icon={failed ? <StateDot state="error" /> : running ? <StateDot state="ongoing" /> : <IconApiOutlineRegular size={14} />}
+      title={t(failed ? 'sentMessageFailed' : 'sentMessage')}
+      open={open}
+      expandable
+      expandOnRowClick
+      keepContentWhenOpen
+      onToggle={() => setOpen(value => !value)}
+      collapsedContent={(
+        <>
+          <span className="dsh-claude-flow-separator" aria-hidden="true" />
+          <span className="dsh-claude-flow-summary" data-error={failed || undefined}>{`${to}: ${message}`}</span>
+        </>
+      )}
+    >
+      <pre className="dsh-claude-flow-detail">{`${to}:\n${message}`}</pre>
+      {failed ? <pre className="dsh-claude-flow-detail">{text(output?.message) ?? tool.output}</pre> : null}
+    </DisclosureRow>
+  )
+}
+
 export function ClaudeTranscriptToolGroup({
   tools,
   additions,
@@ -529,6 +571,10 @@ export function ClaudeTranscriptToolGroup({
   const running = tools.some(tool => tool.phase === 'started' || tool.phase === 'updated')
   const summary = tools.length === 1 ? t('usedTool') : t('usedTools', { count: tools.length })
   const hasDiff = additions !== undefined || deletions !== undefined
+  const sent = tools.map(tool => ({ tool, message: sentMessage(tool) }))
+  if (sent.every(({ message }) => message !== undefined)) {
+    return <>{sent.map(({ tool, message }) => <SentMessageRow key={tool.toolUseId} tool={tool} {...message!} t={t} />)}</>
+  }
   return (
     <div className="dsh-claude-tool-group-native">
       <DisclosureRow

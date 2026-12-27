@@ -244,38 +244,10 @@ describe('native tool rows', () => {
     })
   })
 
-  it('draws a message to another session with the message card, under the session title', () => {
-    const session = recordingSession()
-    const rows = new NativeToolRows(session, cursor, source, undefined, undefined, undefined, name => (name === 'session-2' ? 'Reviews' : undefined))
-    const calls: [string, unknown, string][] = [
-      ['toolu_1', { to: 'session-2 [3fa9c1]', summary: 'x', message: 'Start now.' }, '{"success":true,"message":"Message delivered to session-2"}'],
-      ['toolu_2', { to: 'helper', message: 'Go on.' }, '{"success":true,"message":"Message queued for delivery to helper at its next tool round."}'],
-      ['toolu_3', { to: 'gone', message: 'Hello?' }, '{"success":false,"message":"No agent named gone"}'],
-    ]
-    for (const [id, input, output] of calls) {
-      rows.call(id, 'SendMessage', input)
-      rows.result(id, output, false)
-    }
-    expect(session.rows.filter(row => row.type === 'tool/call').map(row => [row.data.name, JSON.parse(row.data.arguments as string)])).toEqual([
-      ['send_message', { target: 'Reviews', message: 'Start now.' }],
-      ['send_message', { target: 'helper', message: 'Go on.' }],
-      ['send_message', { target: 'gone', message: 'Hello?' }],
-    ])
-    const results = session.rows.filter(row => row.type === 'tool/result')
-      .map(row => JSON.parse((row.data.message as { content: { text: string }[] }).content[0]!.text) as Record<string, unknown>)
-    expect(results.map(item => item.status)).toEqual(['accepted', 'queued', undefined])
-    expect(results[2]!.message).toBe('No agent named gone')
-  })
-
-  it('keeps the plain card for a protocol message, which has no text', () => {
-    const input = { to: 'team-lead', message: { type: 'shutdown_response', approve: true } }
-    expect(argumentsOf('SendMessage', input)).toEqual(input)
-  })
-
-  it('leaves Task, Agent and Workflow to the plugin', () => {
+  it('leaves Task, Agent, Workflow and SendMessage to the plugin', () => {
     const session = recordingSession()
     const rows = new NativeToolRows(session, cursor, source)
-    for (const name of ['Task', 'Agent', 'Workflow']) {
+    for (const name of ['Task', 'Agent', 'Workflow', 'SendMessage']) {
       expect(rows.call(`toolu_${name}`, name, {})).toBe('none')
       expect(rows.draws(name)).toBe(false)
     }

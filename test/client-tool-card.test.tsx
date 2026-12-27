@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { ClaudeTranscriptToolItem } from '../src/client/ClaudeActivityNode.tsx'
+import { ClaudeTranscriptToolGroup, ClaudeTranscriptToolItem } from '../src/client/ClaudeActivityNode.tsx'
 import type { ClaudeTranscriptTool } from '../src/client/conversation-sidecar.ts'
 import { en } from '../src/client/locales.ts'
 
@@ -57,5 +57,33 @@ describe('ClaudeTranscriptToolItem', () => {
 
     expect(markup).toContain('data-diff')
     expect(markup).toContain('after')
+  })
+})
+
+describe('a message to another session', () => {
+  const sent = (tool: Partial<ClaudeTranscriptTool>): string => renderToStaticMarkup(<ClaudeTranscriptToolGroup t={t} tools={[{
+    toolUseId: 'call-1',
+    toolName: 'SendMessage',
+    description: 'Sent a message to Reviews',
+    subcalls: [],
+    phase: 'completed',
+    input: JSON.stringify({ to: 'Reviews', summary: 'x', message: 'The build is green.' }),
+    ...tool,
+  }]} />)
+
+  it('shows who got it and the text without a click', () => {
+    const markup = sent({ output: JSON.stringify({ success: true, message: 'Message queued' }) })
+    expect(markup).toContain('Sent a message')
+    expect(markup).toContain('Reviews: The build is green.')
+    expect(markup).not.toContain(en.usedTool)
+  })
+
+  it('says when it was not sent, also when the tool call itself succeeded', () => {
+    expect(sent({ output: JSON.stringify({ success: false, message: 'No agent named Reviews' }) })).toContain(en.sentMessageFailed)
+    expect(sent({ isError: true, output: 'refused' })).toContain(en.sentMessageFailed)
+  })
+
+  it('keeps the tool card for a protocol message, which has no text', () => {
+    expect(sent({ input: JSON.stringify({ to: 'lead', message: { type: 'shutdown_response' } }) })).toContain(en.usedTool)
   })
 })

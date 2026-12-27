@@ -47,8 +47,9 @@ export const HOST_TOOL_NAMES: Readonly<Record<string, string>> = Object.freeze({
 
 import { dshToolCardsOn } from './live-settings.ts'
 
-/** Task and Agent cards nest subagent calls. The Host has no Workflow card. */
-export const PLUGIN_DRAWN_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'Workflow'])
+/** Task and Agent cards nest subagent calls. The Host has no Workflow card.
+ *  The Host folds a message to another session into "tools used". */
+export const PLUGIN_DRAWN_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'Workflow', 'SendMessage'])
 
 /** Bridged DSH tools (`mcp__dsh__<name>`) whose DSH card reads the same
  *  arguments and the same result text the bridge passes through, so the
@@ -58,29 +59,6 @@ export const DSH_CARD_TOOLS: ReadonlySet<string> = new Set([
   'timeline_read', 'timeline_pull', 'job_output',
 ])
 const DSH_BRIDGE_PREFIX = 'mcp__dsh__'
-
-/** A SendMessage call as the arguments of the Host's `send_message` card.
- *  Undefined for a protocol message (an object), which has no text to show. */
-function sentMessage(input: unknown, titleOf: (name: string) => string | undefined): { target: string; message: string } | undefined {
-  const { to, message } = (input ?? {}) as { to?: unknown; message?: unknown }
-  if (typeof to !== 'string' || typeof message !== 'string' || message === '') return undefined
-  // An address can end in the ref of its session: `name [3fa9c1]`.
-  const name = to.replace(/ \[[0-9a-f]+\]$/u, '')
-  return { target: titleOf(name) ?? name, message }
-}
-
-/** The answer to a SendMessage as the card reads it, or the answer itself when
- *  the message was not sent. */
-function sentReceipt(output: string): string {
-  try {
-    const { success, message } = JSON.parse(output) as { success?: unknown; message?: unknown }
-    if (success !== true) return output
-    const waits = typeof message === 'string' && /\bqueued\b|\binbox\b/u.test(message)
-    return JSON.stringify({ status: waits ? 'queued' : 'accepted', message })
-  } catch {
-    return output
-  }
-}
 
 /** The Host card name for one Claude tool. */
 export function hostToolName(name: string, dshCards: boolean = dshToolCardsOn()): string {
@@ -179,9 +157,6 @@ export class NativeToolRows {
   #record: ProseRecordWriter | undefined
   readonly #step: NativeRowStep
   readonly #usage: () => TokenUsage | undefined
-  readonly #titleOf: (name: string) => string | undefined
-  /** SendMessage calls drawn with the Host's message card. */
-  readonly #sent = new Set<string>()
 
   constructor(
     session: NativeRowSession,
@@ -192,8 +167,6 @@ export class NativeToolRows {
     /** The size of the newest model request: a step that only has rows (MCP
      *  tools, a long turn with no proxied call) moves the DSH meter with it. */
     usage: () => TokenUsage | undefined = () => undefined,
-    /** The title of the DSH session that a message address names. */
-    titleOf: (name: string) => string | undefined = () => undefined,
   ) {
     this.#session = session
     this.#cursor = cursor
@@ -201,7 +174,6 @@ export class NativeToolRows {
     this.#record = record
     this.#step = step
     this.#usage = usage
-    this.#titleOf = titleOf
   }
 
   /** Write one record per block of the next batch, just before it. The
@@ -266,12 +238,11 @@ export class NativeToolRows {
     if (!this.#takesCalls || PLUGIN_DRAWN_TOOLS.has(toolName) || this.#open.has(toolUseId)) return 'none'
     const { turn, step } = this.#cursor()
     const callId = ToolCallId(toolUseId)
-    const sent = toolName === 'SendMessage' && dshToolCardsOn() ? sentMessage(input, this.#titleOf) : undefined
-    const name = sent === undefined ? hostToolName(toolName) : 'send_message'
+    const name = hostToolName(toolName)
     const questions = toolName === 'AskUserQuestion' ? parseQuestions(input, toolUseId) : undefined
-    const args = callArguments(sent ?? (questions === undefined ? input : {
+    const args = callArguments(questions === undefined ? input : {
       questions: questions.map(({ multiSelect, ...item }) => ({ ...item, multi_select: multiSelect })),
-    }))
+    })
     const announcement = createAssistantMessage({
       content: [{ type: 'tool-call', id: callId, name, arguments: args }],
       source: this.#source,
@@ -301,7 +272,6 @@ export class NativeToolRows {
       if (call === undefined) throw new Error('tool/call row was not written')
       this.#open.set(toolUseId, call.seq)
       this.#drawn.add(toolUseId)
-      if (sent !== undefined) this.#sent.add(toolUseId)
       return 'row'
     } catch {
       this.#broken = true
@@ -418,7 +388,6 @@ export class NativeToolRows {
     const answers = this.#answers.get(toolUseId)
     this.#answers.delete(toolUseId)
     const { turn, step } = this.#cursor()
-    const text = resultText(isError || answers === undefined ? output : { answers })
     try {
       this.#session.append([
         ['tool/result', {
@@ -426,7 +395,7 @@ export class NativeToolRows {
           step,
           message: createToolResultMessage({
             callId: ToolCallId(toolUseId),
-            content: [{ type: 'text', text: !isError && this.#sent.has(toolUseId) ? sentReceipt(text) : text }],
+            content: [{ type: 'text', text: resultText(isError || answers === undefined ? output : { answers }) }],
             isError,
           }),
         }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] }],

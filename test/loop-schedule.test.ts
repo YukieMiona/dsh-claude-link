@@ -1105,6 +1105,20 @@ describe('messages from other Claude sessions', () => {
     await h.supervisor.dispose()
   })
 
+  it('names the session that a message goes to by its title', async () => {
+    const { h, query } = await idleSession()
+    const stream = await h.supervisor.runTurn({ agent: h.agent, prompt: 'tell them', model: 'default' })
+    await vi.waitFor(() => { expect(query.sent).toHaveLength(2) })
+    const call = (id: string, to: string) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'SendMessage', input: { to, message: 'Go.' } }] } }) as unknown as SDKMessage
+    query.push(call('toolu_1', 'peer-session [3fa9c1]'))
+    query.push(call('toolu_2', 'helper'))
+    query.push(result('done', { user_message_uuid: query.sent[1]?.uuid }))
+    await drain(stream)
+    const inputs = (await h.activities()).filter(activity => activity.kind === 'tool-call').map(activity => JSON.parse(activity.detail!) as unknown)
+    expect(inputs).toEqual([{ to: 'Reviews', message: 'Go.' }, { to: 'helper', message: 'Go.' }])
+    await h.supervisor.dispose()
+  })
+
   it('leaves the message to a turn of the owner that takes the wait over', async () => {
     const { h, query, transcript } = await idleSession()
     query.push({ type: 'command_lifecycle', command_uuid: 'peer-1', state: 'started', session_id: 'claude-1' } as unknown as SDKMessage)

@@ -1912,6 +1912,14 @@ export class ClaudeSupervisor {
     return agent === undefined ? undefined : sessionTitle(agent.session.snapshotEvents())
   }
 
+  /** A SendMessage input that names a DSH session by its title. */
+  #withSessionTitle(input: unknown): unknown {
+    const to = (input as { to?: unknown } | null | undefined)?.to
+    // An address can end in the ref of its session: `name [3fa9c1]`.
+    const title = typeof to === 'string' ? this.#titleOf(to.replace(/ \[[0-9a-f]+\]$/u, '')) : undefined
+    return title === undefined ? input : { ...(input as object), to: title }
+  }
+
   #peerText(peer: PeerMessage): string {
     return redactText(`${this.#titleOf(peer.from) ?? peer.from}:\n${peer.text}`, NATIVE_RESULT_MAX_CHARS)
   }
@@ -2676,7 +2684,6 @@ export class ClaudeSupervisor {
           const usage = currentPromptUsage(active)
           return usage === undefined ? undefined : tokenUsage(usage)
         },
-        name => this.#titleOf(name),
       )
     }
     if (active.native && request.proxiedTools !== undefined && request.proxiedTools.size > 0) {
@@ -3897,7 +3904,7 @@ export class ClaudeSupervisor {
           // Written before the sidecar record, which reads it to decide
           // who draws the card. The prose before the call goes in the same
           // batch, as marked rows the plugin draws just above the card.
-          // PLUGIN_DRAWN_TOOLS (Task, Agent, Workflow) get
+          // PLUGIN_DRAWN_TOOLS (Task, Agent, Workflow, SendMessage) get
           // a call record instead, with their prose before it, so the card
           // draws in call order; without one it stays in the step's group.
           // A row goes to the log now, a step of held calls after it: with
@@ -3929,7 +3936,7 @@ export class ClaudeSupervisor {
           summary: message.parentToolUseId === undefined ? rootCallSummary(message.toolName, message.input) : `Subagent called ${message.toolName}`,
           // A subagent's calls keep their input too: the teammate panel titles
           // each row from it. normalizeActivity caps nested detail small.
-          detail: message.input,
+          detail: message.toolName === 'SendMessage' ? this.#withSessionTitle(message.input) : message.input,
         })
         // The lead's own list, or the task board every member shares.
         if (message.toolName === 'TodoWrite' && message.parentToolUseId === undefined) {
