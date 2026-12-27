@@ -11,9 +11,11 @@ import { useEffect, useMemo, useState } from 'react'
 
 /** What a mention needs from the Host, scoped to one Session. */
 export interface FileMentionSource {
-  /** Resolves true when the path is a readable regular file; never rejects. */
-  exists(path: string): Promise<boolean>
-  open(path: string, line?: number): void
+  /** The absolute path of a path from prose when it is a readable regular
+   *  file, else undefined; never rejects. */
+  find(path: string): Promise<string | undefined>
+  /** Opens a file that `find` gave. */
+  open(file: string, line?: number): void
 }
 
 /** `MarkdownText`'s `fileMentions` vocabulary. */
@@ -77,6 +79,23 @@ export function absolutePath(path: string, directory: string | undefined): strin
   return `${directory.replace(/[/\\]+$/u, '')}/${path.replace(/^(?:\.[/\\])+/u, '')}`
 }
 
+/** The files of one Session. `directory` can change: a relative path means the
+ *  directory at the time of its lookup. */
+export function sessionFiles(
+  directory: () => string | undefined,
+  stat: (file: string) => Promise<boolean>,
+  open: FileMentionSource['open'],
+): FileMentionSource {
+  const exists = cachedExists(stat)
+  return {
+    find: async path => {
+      const file = absolutePath(path, directory())
+      return file !== undefined && await exists(file) ? file : undefined
+    },
+    open,
+  }
+}
+
 /** One Session's existence answers, shared by every message in it.
  *  ponytail: answers never expire, so a token checked before its file existed
  *  stays inert until reload; Claude names files after writing them. */
@@ -100,16 +119,18 @@ export function useFileMentions(
   source: FileMentionSource | undefined,
   label: (name: string) => string,
 ): FileMentions | undefined {
-  const [found, setFound] = useState<ReadonlyMap<string, FileToken>>(() => new Map())
+  // The file each token stood for when it was looked up: the Session can move
+  // to another directory before the click.
+  const [found, setFound] = useState<ReadonlyMap<string, FileToken & { readonly file: string }>>(() => new Map())
   useEffect(() => {
     if (source === undefined) return
     let live = true
     for (const value of inlineCodeTokens(text)) {
       const token = parseFileToken(value)
       if (token === undefined) continue
-      void source.exists(token.path).then(ok => {
-        if (!ok || !live) return
-        setFound(current => (current.has(value) ? current : new Map(current).set(value, token)))
+      void source.find(token.path).then(file => {
+        if (file === undefined || !live) return
+        setFound(current => (current.has(value) ? current : new Map(current).set(value, { ...token, file })))
       })
     }
     return () => { live = false }
@@ -120,7 +141,7 @@ export function useFileMentions(
       resolve(value) {
         const token = found.get(value)
         if (token === undefined) return undefined
-        return { open: () => source.open(token.path, token.line), label: label(token.path), title: token.path }
+        return { open: () => source.open(token.file, token.line), label: label(token.path), title: token.path }
       },
     }
   }, [found, source, label])

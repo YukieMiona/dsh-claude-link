@@ -577,7 +577,15 @@ export class RepositoryStatusService {
    *  an action on the checkout invalidates it like any other. */
   async inspectLinked(root: string, signal?: AbortSignal): Promise<RepositoryStatus> {
     const known = this.#settled.get(root)
-    if (known !== undefined && known.expiresAt > Date.now() && await this.#checkoutState(root) === known.checkout) return known.value
+    if (known !== undefined && known.expiresAt > Date.now()) {
+      if (await this.#checkoutState(root) === known.checkout) return known.value
+      // The checkout changed: an inspection from before that is out of date too.
+      // Only the first sweep to see it drops one; the others share the new one.
+      if (this.#settled.get(root) === known) {
+        this.#settled.delete(root)
+        this.#cache.delete(root)
+      }
+    }
     const status = await this.inspect(root, signal)
     const checkout = this.#readFrom.get(status)
     if (checkout !== undefined && status.status === 'ready' && status.pullRequest?.state === 'merged' && status.dirty !== true) {
