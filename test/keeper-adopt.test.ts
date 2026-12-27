@@ -102,6 +102,8 @@ interface HarnessOptions {
   /** The wait for a reattached turn's DSH turn (120 s in production). */
   readonly scheduledTurnAdoptionTimeoutMs?: number
   readonly regionGate?: RegionGate
+  /** Unload in the state the test holds, also when a keeper is still starting. */
+  readonly unloadAtOnce?: boolean
 }
 
 function harness(root: string, hostStopping = false, harnessOptions: HarnessOptions = {}) {
@@ -154,6 +156,11 @@ function harness(root: string, hostStopping = false, harnessOptions: HarnessOpti
     hostStopping: () => hostStopping,
     logger: { warn: message => { warnings.push(message) } },
   })
+  // A keeper that has not written its record yet cannot be found by the next
+  // Host. A real restart leaves it seconds; these tests leave it none.
+  const dispose = supervisor.dispose.bind(supervisor)
+  const ready = (): boolean => harnessOptions.unloadAtOnce === true || queries.every(query => query.closed || readKeeperInfo(query.process.dir) !== undefined)
+  supervisor.dispose = () => (ready() ? dispose() : until(ready, 3_000).catch(() => undefined).then(dispose))
   supervisors.push(supervisor)
   return { supervisor, queries, agent, followups, warnings, events, sidecar }
 }
@@ -1096,7 +1103,7 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
   ] as const)('when %s before %s of a session reached Claude, sends it once after the restart', async (_end, _prompt, stopping, answeredBefore) => {
     const root = fixtureRoot()
     const log = sessionLog()
-    const first = harness(root, stopping, { events: log.events })
+    const first = harness(root, stopping, { events: log.events, unloadAtOnce: true })
     const history: unknown[] = []
     if (answeredBefore) {
       history.push(log.say('q-1', 'q'))
