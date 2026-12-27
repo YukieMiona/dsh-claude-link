@@ -72,6 +72,43 @@ describe('native steps: grouping', () => {
     expect(steps).toEqual([['t1']])
   })
 
+  it('answers each proxy when its result arrives, and the last one when no row is open', async () => {
+    const native = new NativeSteps(new Set(['Bash']), () => undefined)
+    for (const id of ['t1', 't2', 't3']) native.call(id, 'Bash', {}, 'msg-1')
+    native.call('row', 'Agent', {}, 'msg-1')
+    native.endMessage()
+    const answered: string[] = []
+    const waiting = ['t1', 't2', 't3'].map(id => native.wait(id).then(result => { answered.push(result.text) }))
+    native.result('t1', 'one', false)
+    await Promise.resolve()
+    expect(answered).toEqual(['one'])
+    native.result('t3', 'three', false)
+    await Promise.resolve()
+    expect(answered).toEqual(['one', 'three'])
+    // The Host ends the step with this result, and the row still has none.
+    native.result('t2', 'two', false)
+    await Promise.resolve()
+    expect(answered).toEqual(['one', 'three'])
+    expect(native.between).toBe(false)
+    expect(native.gate()).toBeUndefined()
+    native.result('row', 'agent done', false)
+    await Promise.all(waiting)
+    expect(answered).toEqual(['one', 'three', 'two'])
+    expect(native.between).toBe(true)
+    expect(native.gate()).toBeDefined()
+  })
+
+  it('gives a result once: an ended turn fails only the calls without one', async () => {
+    const native = new NativeSteps(new Set(['Bash']), () => undefined)
+    native.call('t1', 'Bash', {}, 'msg-1')
+    native.call('t2', 'Bash', {}, 'msg-1')
+    native.endMessage()
+    native.result('t1', 'one', false)
+    native.settle('stopped')
+    await expect(native.wait('t1')).resolves.toEqual({ text: 'one', isError: false })
+    await expect(native.wait('t2')).resolves.toEqual({ text: 'stopped', isError: true })
+  })
+
   it('answers the proxies only when every root call of the response has its result', async () => {
     const native = new NativeSteps(new Set(['Bash']), () => undefined)
     native.call('t1', 'Bash', {}, 'msg-1')
