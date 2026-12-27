@@ -11,6 +11,7 @@ interface PullRequest {
   readonly state: 'OPEN' | 'CLOSED' | 'MERGED'
   readonly mergedAt?: string
   readonly headCommit?: string
+  readonly commits?: readonly string[]
   readonly isCrossRepository?: boolean
   readonly author?: { readonly __typename: string; readonly login: string }
   readonly checks?: readonly Record<string, unknown>[]
@@ -79,6 +80,7 @@ async function world(branches: readonly string[]) {
     }
     const fields = new Map(args.filter(arg => arg.includes('=')).map(arg => [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]))
     const query = fields.get('query') ?? ''
+    const limit = Number(/commits\(last:\s*(\d+)\)/u.exec(query)?.[1])
     const answer: Record<string, unknown> = { defaultBranchRef: { name: DEFAULT_BRANCH } }
     for (const [, alias, variable] of query.matchAll(/(\w+)\s*:\s*pullRequests\(headRefName:\s*\$(\w+)/gu)) {
       const branch = fields.get(String(variable)) ?? ''
@@ -87,6 +89,10 @@ async function world(branches: readonly string[]) {
           ...node(branch, pull),
           // GitHub answers with the fields of the query only.
           ...(query.includes('headRefOid') ? {} : { headRefOid: undefined }),
+          commits: pull.commits && limit > 0 ? {
+            nodes: pull.commits.slice(-limit).map(oid => ({ commit: { oid } })),
+            pageInfo: { hasPreviousPage: pull.commits.length > limit },
+          } : undefined,
           statusCheckRollup: pull.checks === undefined ? null : {
             state: pull.moreChecks ?? 'SUCCESS',
             contexts: { pageInfo: { hasNextPage: pull.moreChecks !== undefined }, nodes: pull.checks },
@@ -285,6 +291,40 @@ describe('the diff of a checkout whose pull request is merged', () => {
     repo.git(repo.path, 'merge', '-q', DEFAULT_BRANCH)
     repo.git(repo.root, 'update-ref', '-d', base)
     expect(await repo.diff()).toMatchObject({ additions: 0, files: 0 })
+  })
+
+  it('uses the last shared commit when a different clone finished the pull request', async () => {
+    const repo = await landed()
+    const published = repo.git(repo.path, 'rev-parse', 'HEAD').trim()
+    const other = join(repo.root, '..', 'other')
+    repo.git(repo.root, 'clone', '-q', '-b', 'one', repo.root, other)
+    await appendFile(join(other, 'a.txt'), 'remote follow-up\n')
+    repo.git(other, 'commit', '-qam', 'remote follow-up')
+    const headCommit = repo.git(other, 'rev-parse', 'HEAD').trim()
+    expect(() => repo.git(repo.path, 'cat-file', '-e', headCommit)).toThrow()
+    repo.pulls.set('one', [{ number: 1, state: 'MERGED', mergedAt: '2026-01-02T03:04:05Z', headCommit, commits: [published, headCommit] }])
+    expect(await repo.count(repo.sweep)).toMatchObject({ gh: 1 })
+    expect(repo.started.some(argv => argv.includes('fetch'))).toBe(false)
+    expect((await repo.sweep()).get('one')?.diff).toMatchObject({ additions: 0, files: 0 })
+    expect(await repo.count(repo.sweep)).toEqual({ gh: 0, git: 1, diff: 0 })
+    await appendFile(join(repo.path, 'b.txt'), 'local follow-up\n')
+    repo.git(repo.path, 'commit', '-qam', 'local follow-up')
+    expect(await repo.diff()).toMatchObject({ additions: 1, files: 1, patch: expect.stringContaining('+local follow-up') })
+    await appendFile(join(repo.path, 'b.txt'), 'unstaged\n')
+    expect(await repo.diff()).toMatchObject({ additions: 2, files: 1 })
+    expect(await repo.count(repo.sweep)).toEqual({ gh: 1, git: 1, diff: 0 })
+  })
+
+  it('accepts an exact head but does not infer a fork from an incomplete commit list', async () => {
+    const repo = await landed()
+    const published = repo.git(repo.path, 'rev-parse', 'HEAD').trim()
+    const headCommit = 'd'.repeat(40)
+    const commits = [...Array.from({ length: 20 }, (_, i) => String(i).padStart(40, '0')), published, headCommit]
+    repo.pulls.set('one', [{ number: 1, state: 'MERGED', mergedAt: '2026-01-02T03:04:05Z', headCommit, commits }])
+    expect(await repo.diff()).toMatchObject({ additions: 0, files: 0 })
+    await appendFile(join(repo.path, 'b.txt'), 'new\n')
+    repo.git(repo.path, 'commit', '-qam', 'new')
+    expect(await repo.diff()).toMatchObject({ additions: 2, files: 2 })
   })
 
   it('keeps the diff against the base while the merged commit is not in the repository', async () => {
