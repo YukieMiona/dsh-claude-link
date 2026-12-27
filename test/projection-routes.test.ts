@@ -296,6 +296,31 @@ describe('Claude sidecar projection route', () => {
     vi.useRealTimers()
   })
 
+  it('releases the carrier and its heartbeat if a snapshot write throws', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const ctx = context()
+      const unsubscribe = vi.fn()
+      const sidecar = repository({
+        read: async () => ({ schemaVersion: 1, revision: 1, activities: [] }),
+        subscribe: () => unsubscribe,
+      })
+      registerClaudeProjectionRoute(ctx, sidecar, () => true)
+      const res = response()
+      res.write = () => { throw new Error('stream is gone') }
+      const pending = ctx.handler(request(multi('session')), res)
+      await settled()
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+      await pending
+      expect(res.writableEnded).toBe(true)
+      for (const callback of res.closeHandlers) callback()
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('carries every session on one stream, stamping each line with its session', async () => {
     const ctx = context()
     const listeners = new Map<string, (delta: unknown) => void>()
