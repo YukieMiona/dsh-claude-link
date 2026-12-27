@@ -51,7 +51,14 @@ class FakeQuery extends AsyncQueue<SDKMessage> {
     this.process = options.spawnClaudeCodeProcess!({
       command: process.execPath, args: [script], cwd: '/', env: { PATH: process.env.PATH ?? '' }, signal: new AbortController().signal,
     } as SpawnOptions) as KeeperClaudeProcess
-    void (async () => { for await (const message of input) this.sent.push(message) })()
+
+    // After disposal, the next read rejects with the supervisor's abort.
+    const read = async () => {
+      for await (const message of input) this.sent.push(message)
+    }
+    void read().catch((error: unknown) => {
+      if (!this.closed || !(error instanceof Error) || error.name !== 'AbortError') throw error
+    })
   }
 
   // The SDK closes the CLI's stdin when the query closes.
@@ -542,9 +549,13 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     await until(() => first.queries.length === 1)
     first.queries[0]!.push(init)
     await until(() => first.queries[0]!.sent.length === 1)
-    for (let index = 0; index < MAX_UNREAD_STEERED_PROMPTS; index += 1) first.supervisor.deliverSteering(first.agent.id as string, `notice ${index}`)
-    expect(first.supervisor.canSteer(first.agent.id as string)).toBe(false)
+
+    // Have the keeper ready before the burst so the unload interrupts the input reader.
     await until(() => readKeeperInfo(first.queries[0]!.process.dir) !== undefined)
+
+    for (let index = 0; index < MAX_UNREAD_STEERED_PROMPTS; index += 1) first.supervisor.deliverSteering(first.agent.id as string, `notice ${index}`)
+
+    expect(first.supervisor.canSteer(first.agent.id as string)).toBe(false)
     await first.supervisor.dispose()
     await drain(await turn).catch(() => undefined)
 
