@@ -148,6 +148,8 @@ export class NativeSteps {
    *  step; the Host runs the others after it, one by one. */
   readonly #steps: CallGroup[] = []
   readonly #waiters = new Map<string, Waiter>()
+  /** The proxied calls that the Host runs or ran. */
+  readonly #waited = new Set<string>()
   /** Every call this turn sent through the DSH loop. A committed call leaves
    *  `#waiters` but is still drawn by the Host. */
   readonly #drawn = new Set<string>()
@@ -230,10 +232,7 @@ export class NativeSteps {
     this.#flush()
     group.answered.set(toolUseId, { text: proxyResultText(output), isError })
     if (!this.#complete(group)) {
-      // The Host ends the step when it has the last proxied result, and draws
-      // each earlier one at once. While a row of this step is still open, the
-      // proxied result that came last stays here.
-      if (group.proxied.some(call => !group.answered.has(call.id))) this.#answer(group)
+      this.#answerEarly(group)
       return
     }
     this.#groups.splice(at, 1)
@@ -242,6 +241,13 @@ export class NativeSteps {
     // A later group can finish first. The open step then still waits for
     // results, which only a running pump brings.
     if (this.#steps[0] === group) this.#close()
+  }
+
+  /** The Host draws each result at once, and ends the step when it has the
+   *  last one. So results go out while another proxy of the group waits for
+   *  Claude. A call that the Host refused never waits, and holds no step open. */
+  #answerEarly(group: CallGroup): void {
+    if (group.proxied.some(call => this.#waited.has(call.id) && !group.answered.has(call.id))) this.#answer(group)
   }
 
   /** Give the waiting proxies of a group the results that it has. */
@@ -258,6 +264,9 @@ export class NativeSteps {
     if (this.#undrawn?.calls.has(toolUseId) === true) this.#drew()
     const entry = this.#waiters.get(toolUseId)
     if (entry === undefined) return Promise.resolve({ text: this.#settled ?? 'dsh-claude: no Claude Code call has this id', isError: true })
+    this.#waited.add(toolUseId)
+    const group = this.#groups.find(candidate => candidate.all.has(toolUseId))
+    if (group !== undefined) this.#answerEarly(group)
     if (signal === undefined) return entry.promise
     return new Promise<ProxyResult>((resolve, reject) => {
       const abort = (): void => {

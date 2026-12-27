@@ -98,11 +98,34 @@ describe('native steps: grouping', () => {
     expect(native.gate()).toBeDefined()
   })
 
+  it('keeps a result back while the Host runs no other call of the step', async () => {
+    const native = new NativeSteps(new Set(['Bash']), () => undefined)
+    for (const id of ['t1', 'refused', 't3']) native.call(id, 'Bash', {}, 'msg-1')
+    native.endMessage()
+    const answered: string[] = []
+    void native.wait('t1').then(result => { answered.push(result.text) })
+    native.result('t1', 'one', false)
+    await Promise.resolve()
+    // The Host refused a call or did not start it yet: with this result it could end the step.
+    expect(answered).toEqual([])
+    void native.wait('t3').then(result => { answered.push(result.text) })
+    await Promise.resolve()
+    expect(answered).toEqual(['one'])
+    native.result('t3', 'three', false)
+    await Promise.resolve()
+    expect(answered).toEqual(['one'])
+    native.result('refused', 'two', false)
+    await Promise.resolve()
+    expect(answered).toEqual(['one', 'three'])
+  })
+
   it('gives a result once: an ended turn fails only the calls without one', async () => {
     const native = new NativeSteps(new Set(['Bash']), () => undefined)
     native.call('t1', 'Bash', {}, 'msg-1')
     native.call('t2', 'Bash', {}, 'msg-1')
     native.endMessage()
+    void native.wait('t2')
+    void native.wait('t1')
     native.result('t1', 'one', false)
     native.settle('stopped')
     await expect(native.wait('t1')).resolves.toEqual({ text: 'one', isError: false })
