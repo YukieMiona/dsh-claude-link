@@ -624,9 +624,13 @@ export function stepIsOpen(events: readonly SessionEvent[], cursor: { readonly t
 
 /** The title of a DSH session: the newest `session/title` of its log. */
 export function sessionTitle(events: readonly SessionEvent[]): string | undefined {
-  const event = events.findLast(item => (item.type as string) === 'session/title')
-  const title = (event?.data as { title?: unknown } | undefined)?.title
-  return typeof title === 'string' && title !== '' ? title : undefined
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!
+    if ((event.type as string) !== 'session/title') continue
+    const { title } = event.data as { title?: unknown }
+    return typeof title === 'string' && title !== '' ? title : undefined
+  }
+  return undefined
 }
 
 /** The newest turn the Host started (its `turn/start` event), or undefined.
