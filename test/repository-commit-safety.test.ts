@@ -253,8 +253,9 @@ describe('update branch by rebase', { timeout: 30_000 }, () => {
 })
 
 describe('continue a stopped rebase and push', { timeout: 30_000 }, () => {
-  async function stoppedRebase(): Promise<void> {
+  async function stoppedRebase(earlier?: string): Promise<void> {
     git(mine, 'switch', '-q', '--no-track', '-c', 'feature', 'origin/main')
+    if (earlier !== undefined) await commit(mine, 'earlier.txt', earlier)
     await commit(mine, 'a.txt', 'my work')
     git(mine, 'push', '-qu', 'origin', 'feature')
     await mainMoves('a.txt', 'main moves')
@@ -307,8 +308,47 @@ describe('continue a stopped rebase and push', { timeout: 30_000 }, () => {
     await refusedContinue(service)
     const theirs = await someoneElsePushes()
     if (fetched) git(mine, 'fetch', '-q')
-    await expect(act(mine, { action: 'push' }, service)).rejects.toMatchObject({ code: 'remote-ahead' })
+    await expect(act(mine, { action: 'push' }, service)).rejects.toMatchObject({ code: fetched ? 'push-failed' : 'remote-ahead' })
     expect(tip(origin, 'feature')).toBe(theirs)
+  })
+
+  it('does not bring back a commit that someone else took off the remote', async () => {
+    await stoppedRebase('earlier work')
+    const service = new RepositoryActionService(runtime(), async () => 'claude')
+    await refusedContinue(service)
+    git(other, 'fetch', '-q')
+    git(other, 'push', '-q', '--force', 'origin', 'origin/feature~1:refs/heads/feature')
+    const left = tip(origin, 'feature')
+    git(mine, 'fetch', '-q')
+    await expect(act(mine, { action: 'push' }, service)).rejects.toMatchObject({ code: 'push-failed' })
+    expect(tip(origin, 'feature')).toBe(left)
+  })
+
+  it.each(['reset', 'amend'] as const)('replaces nothing after a push from a terminal and a later %s', async change => {
+    await stoppedRebase()
+    const service = new RepositoryActionService(runtime(), async () => 'claude')
+    await act(mine, { action: 'resolve-continue' }, service)
+    git(mine, 'push', '-q', '--force', 'origin', 'feature')
+    const published = await commit(mine, 'later.txt', 'published later')
+    git(mine, 'push', '-q', 'origin', 'feature')
+    if (change === 'reset') git(mine, 'reset', '-q', '--hard', 'HEAD~1')
+    else git(mine, 'commit', '-q', '--amend', '-m', 'amended later')
+    await expect(act(mine, { action: 'push' }, service)).rejects.toMatchObject({ code: 'push-failed' })
+    expect(tip(origin, 'feature')).toBe(published)
+  })
+
+  it('still takes the branch after an update that the server refused too', async () => {
+    await stoppedRebase()
+    const service = new RepositoryActionService(runtime(), async () => 'claude')
+    await refusedContinue(service)
+    await mainMoves('again.txt', 'main moves again')
+    const hook = join(origin, 'hooks', 'pre-receive')
+    await writeFile(hook, '#!/bin/sh\nexit 1\n')
+    await chmod(hook, 0o755)
+    await expect(act(mine, { action: 'update-branch', baseBranch: 'main' }, service)).rejects.toMatchObject({ code: 'push-failed' })
+    await rm(hook)
+    await expect(act(mine, { action: 'push' }, service)).resolves.toMatchObject({ pushed: true })
+    expect(tip(origin, 'feature')).toBe(tip(mine, 'feature'))
   })
 
   it('does not replace commits on the remote for a branch that someone amended', async () => {
@@ -610,20 +650,25 @@ describe('clean up', { timeout: 30_000 }, () => {
 
 describe('sweep of a worktree whose folder was removed by hand', { timeout: 30_000 }, () => {
   /** A generated branch in a worktree of its own, then the folder goes. */
-  async function removedByHand(work: 'none' | 'local' | 'pushed'): Promise<string> {
+  async function removedByHand(work: 'none' | 'local' | 'pushed' | 'detached' | 'stashed'): Promise<string> {
     const leasePath = join(home, 'state', 'leases.json')
     const service = new RepositorySetupService(runtime(), { leasePath, worktreeRoot: join(home, 'worktrees'), cleanupGraceMs: 0 })
     const { path, branch } = await service.setup(mine, 'main', true)
     if (work !== 'none') await commit(path, 'work.txt', 'only here')
     if (work === 'pushed') git(path, 'push', '-q', 'origin', branch)
+    if (work === 'detached') git(mine, 'switch', '-q', '--detach', branch)
+    if (work === 'stashed') {
+      await writeFile(join(path, 'work.txt'), 'changed\n')
+      git(path, 'stash')
+    }
     await rm(path, { recursive: true, force: true })
     await service.cleanupOrphans([])
     expect(JSON.parse(await readFile(leasePath, 'utf8')).leases).toEqual([])
     return branch
   }
 
-  it('keeps the branch while a commit is nowhere else', async () => {
-    const branch = await removedByHand('local')
+  it.each(['local', 'detached', 'stashed'] as const)('keeps the branch while no other branch or tag has its commit: %s', async work => {
+    const branch = await removedByHand(work)
     expect(branches(mine)).toContain(branch)
     expect(subjects(mine, branch)[0]).toBe('only here')
   })

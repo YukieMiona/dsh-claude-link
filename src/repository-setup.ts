@@ -774,11 +774,12 @@ export class RepositorySetupService {
     }
   }
 
-  /** Whether a commit is on this branch and on no other ref, local or remote.
-   *  True when Git cannot tell. */
+  /** Whether a commit is on this branch and on no other branch, tag or remote
+   *  branch that this clone knows. A detached checkout or a stash does not
+   *  count: both go away without a trace. True when Git cannot tell. */
   async #hasOwnCommits(git: string, root: string, branch: string): Promise<boolean> {
     const ref = `refs/heads/${branch}`
-    const own = await this.#run(git, ['rev-list', '--max-count=1', ref, '--not', `--exclude=${ref}`, '--all'], root)
+    const own = await this.#run(git, ['rev-list', '--max-count=1', ref, '--not', `--exclude=${branch}`, '--branches', '--tags', '--remotes'], root)
     return own.exitCode !== 0 || own.lossy || own.stdout.trim().length > 0
   }
 
