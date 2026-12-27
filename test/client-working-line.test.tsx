@@ -110,14 +110,17 @@ describe('working line above the composer', () => {
     vi.useRealTimers()
   })
 
-  function mount(projection: ClaudeClientProjection, running: boolean, following: boolean) {
+  /** `scrollport`: DSH 0.4.0-alpha.2 marks the scrollport around the chat root. */
+  function mount(projection: ClaudeClientProjection, running: boolean, following: boolean, scrollport = false) {
     host = document.createElement('div')
     host.setAttribute('data-conversation-content', '')
     const chat = document.createElement('div')
-    chat.setAttribute('data-conversation-overscroll', 'none')
+    const port = scrollport ? document.createElement('div') : chat
+    port.setAttribute('data-conversation-overscroll', 'none')
+    if (scrollport) port.append(chat)
     if (following) chat.setAttribute('data-chat-following-tail', '')
     const seat = document.createElement('div')
-    host.append(chat, seat)
+    host.append(port, seat)
     document.body.append(host)
     root = createRoot(seat)
     act(() => {
@@ -158,6 +161,16 @@ describe('working line above the composer', () => {
     expect(line.style.maxWidth).toContain('--dsh-composer-card-max-width')
     act(() => { vi.advanceTimersByTime(2_000) })
     expect(line.textContent).toBe('✻Running Bash·1:02')
+    await act(async () => { chat.setAttribute('data-chat-following-tail', ''); await Promise.resolve() })
+    expect(line.style.display).toBe('none')
+  })
+
+  it('reads the chat of a Host that marks the scrollport around it', async () => {
+    const { chat, seat } = mount(projection([started(1, 1_000)]), true, true, true)
+    const line = seat.querySelector<HTMLElement>('[data-claude-working-dock]')!
+    expect(line.style.display).toBe('none')
+    await act(async () => { chat.removeAttribute('data-chat-following-tail'); await Promise.resolve() })
+    expect(line.style.display).toBe('flex')
     await act(async () => { chat.setAttribute('data-chat-following-tail', ''); await Promise.resolve() })
     expect(line.style.display).toBe('none')
   })
