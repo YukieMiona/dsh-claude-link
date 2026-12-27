@@ -220,6 +220,21 @@ describe('update branch by rebase', { timeout: 30_000 }, () => {
     },
   )
 
+  it('accepts a commit of someone else that the base already has', async () => {
+    await feature()
+    git(other, 'config', 'user.email', 'other@example.invalid')
+    const theirs = await someoneElsePushes()
+    git(mine, 'pull', '-q', '--ff-only')
+    git(other, 'switch', '-q', 'main')
+    git(other, 'cherry-pick', theirs)
+    git(other, 'push', '-q')
+    git(mine, 'fetch', '-q')
+    git(mine, 'rebase', '-q', 'origin/main')
+    await mainMoves('main.txt', 'main moves')
+    await expect(act(mine, { action: 'update-branch', baseBranch: 'main' })).resolves.toMatchObject({ pushed: true })
+    expect(subjects(origin, 'feature')).toEqual(['my work', 'main moves', 'their work', 'base'])
+  })
+
   it('accepts a commit of someone else that was reworded here', async () => {
     await feature()
     git(other, 'config', 'user.email', 'other@example.invalid')
@@ -356,6 +371,18 @@ describe('continue a stopped rebase and push', { timeout: 30_000 }, () => {
     await expect(act(mine, { action: 'push' }, service)).resolves.toMatchObject({ commit, pushed: true })
     expect(tip(mine, 'feature')).toBe(moved)
     expect(tip(origin, 'feature')).toBe(commit)
+  })
+
+  it('goes on with an interactive rebase that stops again for an edit', async () => {
+    await feature()
+    await commit(mine, 'second.txt', 'second')
+    const editor = join(home, 'editor')
+    await writeFile(editor, '#!/bin/sh\nsed -i s/^pick/edit/ "$1"\n')
+    await chmod(editor, 0o755)
+    env.GIT_SEQUENCE_EDITOR = editor
+    git(mine, 'rebase', '-q', '-i', 'HEAD~2')
+    await expect(act(mine, { action: 'resolve-continue' })).resolves.toMatchObject({ pushed: false })
+    expect(existsSync(join(mine, '.git', 'rebase-merge'))).toBe(true)
   })
 
   it('refuses a push when the continued commit cannot be read', async () => {
@@ -541,10 +568,10 @@ describe('a push that fails', { timeout: 30_000 }, () => {
 
   it('says that the remote refused the branch', async () => {
     await feature()
-    const oid = await commit(mine, 'more.txt', 'more work')
+    await commit(mine, 'more.txt', 'more work')
     await hook(join(origin, 'hooks', 'pre-receive'), 'echo "no pushes today" >&2')
     await expect(act(mine, { action: 'push' })).rejects.toMatchObject({
-      code: 'push-failed', message: `! [remote rejected] ${oid} -> feature (pre-receive hook declined)`,
+      code: 'push-failed', message: '! [remote rejected] feature -> feature (pre-receive hook declined)',
     })
   })
 
@@ -791,6 +818,29 @@ describe('sweep of generated branches', { timeout: 30_000 }, () => {
     await service.cleanupOrphans([], async () => { git(mine, 'worktree', 'add', '-q', join(home, 'new'), branch) })
     expect(tip(join(home, 'new'), 'HEAD')).toBe(tip(mine, 'main'))
     expect(branches(mine)).toContain(branch)
+  })
+
+  it('keeps a branch that a rebase in another worktree goes back to', async () => {
+    const service = setup()
+    const { path, branch } = await service.setup(mine, 'main', true)
+    await commit(path, 'a.txt', 'one side')
+    git(mine, 'tag', 'saved', branch)
+    await commit(mine, 'a.txt', 'other side')
+    await rm(path, { recursive: true, force: true })
+    git(mine, 'worktree', 'prune')
+    git(mine, 'worktree', 'add', '-q', join(home, 'new'), branch)
+    expect(() => git(join(home, 'new'), 'rebase', 'main')).toThrow()
+    await service.cleanupOrphans([])
+    expect(branches(mine)).toContain(branch)
+  })
+
+  it('removes the settings of a branch with the branch', async () => {
+    const service = setup()
+    const { path, branch } = await service.setup(mine, 'main', true)
+    git(path, 'push', '-qu', 'origin', branch)
+    await service.cleanupOrphans([])
+    expect(branches(mine)).not.toContain(branch)
+    expect(git(mine, 'config', '--local', '--list')).not.toContain(branch)
   })
 
   it('keeps the last branch when two leases share a commit', async () => {

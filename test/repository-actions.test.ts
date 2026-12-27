@@ -45,7 +45,9 @@ function runtime(results: Result[]) {
 /** What Git says of a branch whose upstream has the same name. */
 const published: Result = { stdout: 'refs/heads/feature/actions\torigin\torigin\n' }
 const at = (oid: string): Result => ({ stdout: `${oid}\nrefs/heads/feature/actions\n` })
-const push = (oid: string, ...options: readonly string[]) => ['C:/bin/git.exe', 'push', ...options, 'origin', `${oid}:refs/heads/feature/actions`]
+const push = (...options: readonly string[]) => ['C:/bin/git.exe', 'push', ...options, 'origin', 'refs/heads/feature/actions:refs/heads/feature/actions']
+/** A push that can replace commits names the commit it was checked for. */
+const replace = (oid: string, tip: string) => ['C:/bin/git.exe', 'push', `--force-with-lease=refs/heads/feature/actions:${tip}`, 'origin', `${oid}:refs/heads/feature/actions`]
 
 const previewResults = (status = ' M src/a.ts\n?? src/new.ts\n?? nested/WARP.md\n'): Result[] => [
   { stdout: 'C:/repo\n' },
@@ -330,7 +332,7 @@ describe('repository action service', () => {
       action: 'push', fingerprint: initial.fingerprint, message: '', includeUnstaged: false,
     })).resolves.toEqual({ commit: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', pushed: true })
     expect(fake.spawn.mock.calls.some(call => call[0].argv.includes('commit'))).toBe(false)
-    expect(fake.spawn.mock.calls.at(-1)?.[0].argv).toEqual(push('a'.repeat(40)))
+    expect(fake.spawn.mock.calls.at(-1)?.[0].argv).toEqual(push())
     expect(invalidated).toHaveBeenCalledWith('C:/repo')
   })
 
@@ -377,7 +379,7 @@ describe('repository action service', () => {
     })).rejects.toEqual(expect.objectContaining({
       code: 'push-failed', message: 'fatal: the remote end hung up unexpectedly', commit: 'cccccccccccccccccccccccccccccccccccccccc',
     }))
-    expect(fake.spawn.mock.calls.at(-1)?.[0].argv).toEqual(push('c'.repeat(40)))
+    expect(fake.spawn.mock.calls.at(-1)?.[0].argv).toEqual(push('--set-upstream'))
   })
 
   it('requires a PR description containing only Summary and Changes', async () => {
@@ -509,7 +511,7 @@ describe('repository branch update', () => {
     const argv = fake.spawn.mock.calls.map(call => call[0].argv)
     expect(argv).toContainEqual(['C:/bin/git.exe', 'fetch', 'origin', '--', 'master'])
     expect(argv).toContainEqual(['C:/bin/git.exe', 'rebase', '--', 'origin/master'])
-    expect(argv.at(-1)).toEqual(push(merged, `--force-with-lease=refs/heads/feature/actions:${head}`))
+    expect(argv.at(-1)).toEqual(replace(merged, head))
   })
 
   it('merges the base branch and pushes the merge commit when asked to merge', async () => {
@@ -521,7 +523,7 @@ describe('repository branch update', () => {
     })).resolves.toEqual({ commit: merged, pushed: true })
     const argv = fake.spawn.mock.calls.map(call => call[0].argv)
     expect(argv).toContainEqual(['C:/bin/git.exe', 'merge', '--no-edit', '--', 'origin/master'])
-    expect(argv.at(-1)).toEqual(push(merged))
+    expect(argv.at(-1)).toEqual(push())
   })
 
   it.each([
@@ -583,7 +585,6 @@ describe('stopped operation resolution', () => {
       ...lease,
       { stdout: '' },
       { stdout: `${head}\n` },
-      at(head),
       { stdout: 'feature/actions\n' },
       published, at(head),
       { stdout: '' },
@@ -595,7 +596,7 @@ describe('stopped operation resolution', () => {
     })).resolves.toEqual({ commit: head, pushed: true })
     const argv = fake.spawn.mock.calls.map(call => call[0].argv)
     expect(argv).toContainEqual(['C:/bin/git.exe', '-c', 'core.editor=true', 'rebase', '--continue'])
-    expect(argv.at(-1)).toEqual(push(head, `--force-with-lease=refs/heads/feature/actions:${remoteTip}`))
+    expect(argv.at(-1)).toEqual(replace(head, remoteTip))
   })
 
   it('refuses to continue while paths are still unmerged', async () => {

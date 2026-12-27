@@ -171,7 +171,7 @@ describe('repository setup service', () => {
       { stdout: '' },
       { stdout: '' },
       { stdout: '' },
-      { stdout: oid }, copies, vacant, { stdout: '' }, vacant,
+      { stdout: oid }, copies, vacant, { stdout: `${root}\n` }, { stdout: '' }, vacant, { stdout: `${root}\n` }, { stdout: '' },
     ])
     const service = new RepositorySetupService(fake, { leasePath, worktreeRoot, cleanupGraceMs: 0 })
     const result = await service.setup(root, 'main', true)
@@ -198,7 +198,7 @@ describe('repository setup service', () => {
     // No upstream reported, so the local branch stays the base.
     expect(worktreeAdd?.at(-1)).toBe('refs/heads/main')
     expect(fake.spawn.mock.calls[7]?.[0].argv).toEqual(['/bin/git', 'worktree', 'remove', '--force', '--', result.path])
-    expect(fake.spawn.mock.calls[11]?.[0]).toMatchObject({
+    expect(fake.spawn.mock.calls[12]?.[0]).toMatchObject({
       argv: ['/bin/git', 'update-ref', '--no-deref', '--stdin'],
       stdio: { stdin: { data: `verify refs/heads/main ${oid}\ndelete refs/heads/${result.branch} ${oid}\n` } },
     })

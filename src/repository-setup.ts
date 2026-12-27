@@ -778,23 +778,48 @@ export class RepositorySetupService {
     const oid = tip.stdout.trim()
     if (tip.exitCode !== 0 || tip.lossy || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(oid)) return
     const copies = await this.#run(git, [
-      'for-each-ref', `--contains=${oid}`, '--format=%(refname) %(objectname)%(symref)', 'refs/heads', 'refs/tags', 'refs/remotes',
+      'for-each-ref', '--count=20', `--contains=${oid}`, '--format=%(refname) %(objectname)%(symref)', 'refs/heads', 'refs/tags', 'refs/remotes',
     ], root)
     if (copies.exitCode !== 0 || copies.lossy) return
-    const rows = copies.stdout.split(/\r?\n/u)
-    if (!rows.includes(`${ref} ${oid}`)) return
-    const other = rows.find(row => !row.startsWith(`${ref} `) && /^refs\/\S+ (?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(row))
+    const other = copies.stdout.split(/\r?\n/u).find(row => !row.startsWith(`${ref} `) && /^refs\/\S+ (?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(row))
     if (!other) return
 
     const vacant = async () => {
       const list = await this.#run(git, ['worktree', 'list', '--porcelain'], root).catch(() => undefined)
       return list?.exitCode === 0 && !list.lossy && list.stdout.startsWith('worktree ') && !parseWorktreeBranches(list.stdout).has(branch)
+        && !await this.#operationHolds(git, root, ref)
     }
     if (!await vacant()) return
     const deleted = await this.#run(git, ['update-ref', '--no-deref', '--stdin'], root, GIT_TIMEOUT_MS, `verify ${other}\ndelete ${ref} ${oid}\n`)
     // Worktree membership is outside the ref transaction. If a checkout raced
     // the delete, restore its branch only if nobody created it again.
-    if (deleted.exitCode === 0 && !await vacant()) await this.#run(git, ['update-ref', '--no-deref', ref, oid, ''], root)
+    if (deleted.exitCode !== 0) return
+    if (await vacant()) await this.#run(git, ['config', '--local', '--remove-section', `branch.${branch}`], root)
+    else await this.#run(git, ['update-ref', '--no-deref', ref, oid, ''], root)
+  }
+
+  /** Whether a rebase or a bisect in some worktree goes back to `ref`: its
+   *  HEAD is detached meanwhile. True when that cannot be told. */
+  async #operationHolds(git: string, root: string, ref: string): Promise<boolean> {
+    const common = await this.#run(git, ['rev-parse', '--path-format=absolute', '--git-common-dir'], root)
+    if (common.exitCode !== 0 || common.lossy) return true
+    const absent = (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined
+      throw error
+    }
+    try {
+      const main = common.stdout.trim()
+      const linked = await readdir(join(main, 'worktrees')).catch(absent) ?? []
+      for (const directory of [main, ...linked.map(name => join(main, 'worktrees', name))]) {
+        for (const file of ['rebase-merge/head-name', 'rebase-apply/head-name', 'rebase-merge/update-refs', 'BISECT_START']) {
+          const lines = (await readFile(join(directory, file), 'utf8').catch(absent))?.split(/\r?\n/u) ?? []
+          if (lines.includes(ref) || (file === 'BISECT_START' && `refs/heads/${lines[0]}` === ref)) return true
+        }
+      }
+      return false
+    } catch {
+      return true
+    }
   }
 
   async #repositoryRoot(git: string, cwd: string): Promise<string> {

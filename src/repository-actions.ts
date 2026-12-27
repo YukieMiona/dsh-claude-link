@@ -554,7 +554,7 @@ export class RepositoryActionService {
       try {
         await this.#push(git, before.root, before.branch, mergedHead, lease, method === 'rebase' ? undefined : mergedHead)
       } catch (error) {
-        if (error instanceof RepositoryActionError && (error.code === 'upstream-failed' || error.code === 'repository-changed')) throw error
+        if (error instanceof RepositoryActionError && error.code === 'repository-changed') throw error
         // The remote kept the commits from before the rebase. A plain push no
         // longer fits them and the base is not ahead any more, so the panel
         // would offer no way on: the branch goes back to those commits. Not
@@ -662,7 +662,8 @@ export class RepositoryActionService {
     }
     const head = await this.#head(git, root)
     if (!head) throw new RepositoryActionError('repository-unavailable', 'Git could not read the finished commit.')
-    if (rebased !== undefined) {
+    // An interactive rebase can stop again for an edit, with no error.
+    if (rebased !== undefined && await detectRepositoryOperation(gitDir) === undefined) {
       if (!await this.#standsAt(git, root, rebased, head)) throw new RepositoryActionError('repository-changed', 'The branch changed after the rebase.')
       if (lease !== undefined && replaces !== undefined) this.#rewritten.set(rewrittenKey(root, rebased), { head, replaces })
       else this.#rewritten.delete(rewrittenKey(root, rebased))
@@ -818,7 +819,7 @@ export class RepositoryActionService {
     // Rebase drops merges even when the checkout still includes them.
     if (await this.#dropsMergeWork(git, cwd, tip, onto)) return undefined
     if ((await this.#run(git, ['merge-base', '--is-ancestor', tip, local], cwd, GIT_TIMEOUT_MS)).exitCode === 0) return lease
-    const states = await this.#run(git, ['log', '--walk-reflogs', '--format=^%H', local, '--'], cwd, GIT_TIMEOUT_MS)
+    const states = await this.#run(git, ['log', '--no-show-signature', '--walk-reflogs', '--format=^%H', local, '--'], cwd, GIT_TIMEOUT_MS)
     const unknown = await this.#run(git, ['rev-list', '--ignore-missing', '--count', '--stdin'], cwd, GIT_TIMEOUT_MS, MAX_OUTPUT_BYTES, {}, `${tip}\n^${local}\n${states.stdout}`)
     if (states.lossy || unknown.exitCode !== 0 || unknown.stdout.trim() !== '0') return undefined
     return await this.#dropsWorkOfOthers(git, cwd, local, tip, onto) ? undefined : lease
@@ -827,7 +828,7 @@ export class RepositoryActionService {
   /** Compare each foreign merge with Git's automatic result. A conflict is
    *  work even when its resolution took one parent's version unchanged. */
   async #dropsMergeWork(git: string, cwd: string, tip: string, onto: string): Promise<boolean> {
-    const merges = await this.#run(git, ['log', '--merges', '--format=%H%x09%T%x09%P%x09%ae%x09%ce', `${onto}..${tip}`, '--'], cwd, GIT_TIMEOUT_MS)
+    const merges = await this.#run(git, ['log', '--no-show-signature', '--merges', '--format=%H%x09%T%x09%P%x09%ae%x09%ce', `${onto}..${tip}`, '--'], cwd, GIT_TIMEOUT_MS)
     if (merges.exitCode !== 0 || merges.lossy) return true
     if (!merges.stdout) return false
     const ident = await this.#run(git, ['var', 'GIT_COMMITTER_IDENT'], cwd, GIT_TIMEOUT_MS)
@@ -850,7 +851,7 @@ export class RepositoryActionService {
     if (!input.length) return false
     // One process for all two-parent merges. Each clean result is 1, tree,
     // and an empty conflict list, with NUL after each field.
-    const result = await this.#run(git, ['merge-tree', '--write-tree', '--stdin', '--no-messages'], cwd, GIT_TIMEOUT_MS, MAX_OUTPUT_BYTES, {}, input.join(''))
+    const result = await this.#run(git, ['merge-tree', '--write-tree', '--stdin', '--no-messages', '--allow-unrelated-histories'], cwd, GIT_TIMEOUT_MS, MAX_OUTPUT_BYTES, {}, input.join(''))
     return result.exitCode !== 0 || result.lossy || result.stdout !== expected.join('')
   }
 
@@ -877,8 +878,9 @@ export class RepositoryActionService {
   /** Whether `tip` has a commit of another person that `local` has no version
    *  of. An amend or a rebase keeps the author and the author date. */
   async #dropsWorkOfOthers(git: string, cwd: string, local: string, tip: string, onto: string): Promise<boolean> {
-    const list = (side: string) => this.#run(git, ['log', side, '--no-merges', '--format=%ae %at%x09%ce', `${local}...${tip}`, `^${onto}`, '--'], cwd, GIT_TIMEOUT_MS)
-    const [ident, here, there] = await Promise.all([this.#run(git, ['var', 'GIT_COMMITTER_IDENT'], cwd, GIT_TIMEOUT_MS), list('--left-only'), list('--right-only')])
+    // A version of the commit in the base counts as one that stays.
+    const list = (side: string, ...left: readonly string[]) => this.#run(git, ['log', '--no-show-signature', side, '--no-merges', '--format=%ae %at%x09%ce', `${local}...${tip}`, ...left, '--'], cwd, GIT_TIMEOUT_MS)
+    const [ident, here, there] = await Promise.all([this.#run(git, ['var', 'GIT_COMMITTER_IDENT'], cwd, GIT_TIMEOUT_MS), list('--left-only'), list('--right-only', `^${onto}`)])
     if (here.exitCode !== 0 || here.lossy || there.exitCode !== 0 || there.lossy) return true
     const me = /<([^>]*)>/u.exec(ident.stdout)?.[1]?.toLowerCase()
     const rows = (result: CommandResult) => result.stdout.toLowerCase().split(/\r?\n/u).filter(line => line.length > 0).map(line => line.split('\t'))
@@ -903,8 +905,12 @@ export class RepositoryActionService {
     return grown.exitCode === 0 ? leaseOf(branch, rewritten.replaces) : []
   }
 
-  /** Push only the checked commit, even if the checkout changes as Git starts.
-   *  A failed rebase can roll back that commit, so only report `kept` on failure. */
+  /** Pushes `branch` to the branch of its own name and nothing else, whatever
+   *  its upstream or `push.default` say, while the checkout stands at `commit`.
+   *  `options` come from {@link #lease}: such a push can replace commits, so it
+   *  sends the checked commit even if the branch moves as Git starts. A plain
+   *  push cannot, and names the branch, as hooks and submodules expect.
+   *  A failed rebase can roll `commit` back, so a failure reports only `kept`. */
   async #push(git: string, cwd: string, branch: string, commit: string, options: readonly string[], kept?: string): Promise<void> {
     const { remote, published } = await this.#destination(git, cwd, branch)
     const dryRun = options.includes('--dry-run')
@@ -913,16 +919,18 @@ export class RepositoryActionService {
       throw new RepositoryActionError('repository-changed', 'The checkout changed before the push. Refresh the commit panel.', kept)
     }
     const ref = `refs/heads/${branch}`
-    const pushed = await this.#run(git, ['push', ...options, remote, `${commit}:${ref}`], cwd, REMOTE_TIMEOUT_MS)
+    const replaces = options.length > 0
+    const pushed = await this.#run(git, [
+      'push', ...options, ...(published || replaces ? [] : ['--set-upstream']), remote, `${replaces ? commit : ref}:${ref}`,
+    ], cwd, REMOTE_TIMEOUT_MS)
     if (pushed.exitCode === 0) {
       if (dryRun) return
       this.#rewritten.delete(rewrittenKey(cwd, branch))
-      if (!published) {
-        // With an object ID, push -u sets nothing. A single-branch clone can
-        // lack the remote-tracking ref that branch --set-upstream-to needs.
+      if (replaces && !published) {
+        // `--set-upstream` sets nothing for a commit. Best effort, as in Git:
+        // the push itself is done.
         for (const [key, value] of [['remote', remote], ['merge', ref]] as const) {
-          await this.#mustRun(git, ['config', '--local', '--replace-all', `branch.${branch}.${key}`, value], cwd, GIT_TIMEOUT_MS,
-            'upstream-failed', 'Git pushed the commit but could not set the upstream branch.')
+          await this.#run(git, ['config', '--local', '--replace-all', `branch.${branch}.${key}`, value], cwd, GIT_TIMEOUT_MS).catch(() => undefined)
         }
       }
       return
