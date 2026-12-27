@@ -169,6 +169,7 @@ describe('repository setup service', () => {
       { stdout: '' },
       { stdout: '' },
       { stdout: '' },
+      { stdout: '' },
     ])
     const service = new RepositorySetupService(fake, { leasePath, worktreeRoot, cleanupGraceMs: 0 })
     const result = await service.setup(root, 'main', true)
@@ -194,7 +195,7 @@ describe('repository setup service', () => {
     // No upstream reported, so the local branch stays the base.
     expect(worktreeAdd?.at(-1)).toBe('refs/heads/main')
     expect(fake.spawn.mock.calls[7]?.[0].argv).toEqual(['/bin/git', 'worktree', 'remove', '--force', '--', result.path])
-    expect(fake.spawn.mock.calls[8]?.[0].argv).toEqual(['/bin/git', 'branch', '-D', '--', result.branch])
+    expect(fake.spawn.mock.calls[9]?.[0].argv).toEqual(['/bin/git', 'branch', '-D', '--', result.branch])
   })
 
   // The Host groups a Session only under a Workspace whose path equals its cwd,

@@ -483,14 +483,13 @@ export class RepositorySetupService {
             // worktree registration before the lease follows it.
             await this.#run(git, ['worktree', 'prune'], item.root).catch(() => undefined)
           }
-          // Someone removed the folder by hand. That says nothing about the
-          // branch, so it stays while it is the only one with a commit.
-          const keepBranch = !exists && await this.#hasOwnCommits(git, item.root, item.branch)
+          // Each lease sees the branches left by earlier leases in this sweep.
+          const keepBranch = !item.pluginGeneratedBranch || await this.#hasOwnCommits(git, item.root, item.branch)
           // Only once the folder is gone: a sweep that keeps it runs again. Best
           // effort: a Host that cannot archive must not strand the lease.
           await archiveSessions?.(path).catch(() => undefined)
           if (path !== item.path) await archiveSessions?.(item.path).catch(() => undefined)
-          if (item.pluginGeneratedBranch && !keepBranch) {
+          if (!keepBranch) {
             await this.#run(git, ['branch', '-D', '--', item.branch], item.root).catch(() => undefined)
           }
           changed = true

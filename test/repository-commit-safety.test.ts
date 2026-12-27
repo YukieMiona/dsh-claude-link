@@ -688,6 +688,36 @@ describe('clean up', { timeout: 30_000 }, () => {
   })
 })
 
+describe('sweep of generated branches', { timeout: 30_000 }, () => {
+  const setup = (run = runtime()) => new RepositorySetupService(run, {
+    leasePath: join(home, 'state', 'leases.json'), worktreeRoot: join(home, 'worktrees'), cleanupGraceMs: 0,
+  })
+
+  it('removes the folder but keeps its only unpushed commit on the branch', async () => {
+    const service = setup()
+    const { path, branch } = await service.setup(mine, 'main', true)
+    const saved = await commit(path, 'work.txt', 'only here')
+    await service.cleanupOrphans([])
+    expect(existsSync(path)).toBe(false)
+    expect(branches(mine)).toContain(branch)
+    expect(tip(mine, branch)).toBe(saved)
+  })
+
+  it('keeps the last branch when two leases share a commit', async () => {
+    const service = setup()
+    const first = await service.setup(mine, 'main', true)
+    const saved = await commit(first.path, 'work.txt', 'shared')
+    const second = await service.setup(mine, first.branch, true)
+    expect(tip(mine, second.branch)).toBe(saved)
+    await rm(first.path, { recursive: true, force: true })
+    await service.cleanupOrphans([])
+    expect(existsSync(second.path)).toBe(false)
+    expect(branches(mine)).not.toContain(first.branch)
+    expect(branches(mine)).toContain(second.branch)
+    expect(tip(mine, second.branch)).toBe(saved)
+  })
+})
+
 describe('sweep of a worktree whose folder was removed by hand', { timeout: 30_000 }, () => {
   /** A generated branch in a worktree of its own, then the folder goes. */
   async function removedByHand(work: 'none' | 'local' | 'pushed' | 'detached' | 'stashed'): Promise<string> {
