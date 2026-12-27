@@ -5904,6 +5904,34 @@ describe('Claude native steps', () => {
     await runtime.dispose()
   })
 
+  it('ends a turn with the size of the conversation that its last compaction left', async () => {
+    const transport = factory()
+    const runtime = supervisor(transport.create)
+    const compaction = (postTokens?: number) => ({
+      type: 'system', subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'auto', pre_tokens: 650_000, ...(postTokens === undefined ? {} : { post_tokens: postTokens }) },
+    }) as unknown as SDKMessage
+    const request = (cached: number) => ({
+      type: 'stream_event', parent_tool_use_id: null,
+      event: { type: 'message_delta', usage: { input_tokens: 2, output_tokens: 40, cache_read_input_tokens: cached } },
+    }) as unknown as SDKMessage
+    const lastUsage = async (...messages: readonly SDKMessage[]) => {
+      const { agent } = fakeAgent(`session-${transport.queries.length + 1}`)
+      const output = await runtime.runTurn({ agent, prompt: 'work' })
+      const query = transport.queries.at(-1)!
+      for (const message of [init(), ...messages, result('done')]) query.push(message)
+      return (await collect(output)).filter(event => event.type === 'usage').at(-1)?.usage
+    }
+    expect(await lastUsage(request(650_000), compaction(36_000))).toMatchObject({ inputTokens: 36_000 })
+    expect(await lastUsage(request(650_000), compaction(36_000))).not.toHaveProperty('cacheReadTokens')
+    // A turn that is only the compaction has no request of its own.
+    expect(await lastUsage(compaction(36_000))).toMatchObject({ inputTokens: 36_000 })
+    // A request after it knows better, and a CLI that gives no size changes nothing.
+    expect(await lastUsage(request(650_000), compaction(36_000), request(97_000))).toMatchObject({ cacheReadTokens: 97_000 })
+    expect(await lastUsage(request(650_000), compaction())).toMatchObject({ cacheReadTokens: 650_000 })
+    await runtime.dispose()
+  })
+
   it('puts the size of its own request on each Host row, and no size from before a compaction', async () => {
     const transport = factory()
     const owner = fakeAgent()

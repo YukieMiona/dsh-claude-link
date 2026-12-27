@@ -489,9 +489,9 @@ interface ActiveTurn {
   thinking: string
   /** Newest single-call prompt accounting; what DSH's context meter divides. */
   requestUsage: ClaudeUsage | undefined
-  /** The sample that a compaction inside the turn made out of date. It still
-   *  stands for the turn's end, but no later step or row repeats it. */
-  compactedUsage?: ClaudeUsage
+  /** The last compaction inside the turn: the request sample that it made out
+   *  of date, which no later step or row repeats, and the size it left. */
+  compaction?: { readonly usage: ClaudeUsage | undefined; readonly postTokens: number | undefined }
   /** When this turn was admitted, and when it first put a token on screen.
    *  The transcript has no other clock: activities carry no timestamps. */
   startedAt: number
@@ -1002,7 +1002,7 @@ type LoopState = LoopSchedule & {
 
 /** The prompt size of the newest request, unless a compaction came after it. */
 function currentPromptUsage(active: ActiveTurn): ClaudeUsage | undefined {
-  return active.requestUsage === undefined || active.requestUsage === active.compactedUsage ? undefined : promptUsage(active.requestUsage)
+  return active.requestUsage === undefined || active.requestUsage === active.compaction?.usage ? undefined : promptUsage(active.requestUsage)
 }
 
 export class ClaudeSupervisor {
@@ -3965,7 +3965,7 @@ export class ClaudeSupervisor {
         // Close the open prose span first: compaction sits *between* what was
         // said before and after it, never inside one text segment.
         this.#closeTranscriptTextSegment(active)
-        if (active.requestUsage !== undefined) active.compactedUsage = active.requestUsage
+        active.compaction = { usage: active.requestUsage, postTokens: message.postTokens }
         await this.#appendActivity(active, {
           kind: 'compaction',
           phase: 'completed',
@@ -4378,13 +4378,20 @@ export class ClaudeSupervisor {
    *  whatever the wrap-up message happened to cost, which is a couple of tokens
    *  after a turn that wrote thousands. The turn total is the honest figure.
    *
+   *  A turn that ends with a compaction has no request after it. The size that
+   *  Claude Code gives for the compacted conversation stands in: it leaves out
+   *  the system prompt and the tools, and the next request corrects it.
+   *
    *  The sidecar activity keeps the whole turn total for both — that is the
    *  audit and cost record, and nothing divides it by a window. */
   #reportedUsage(
     active: ActiveTurn,
     result: Extract<NormalizedSdkMessage, { kind: 'result' }>,
   ): ClaudeUsage {
-    const prompt = active.requestUsage
+    const { compaction } = active
+    const prompt = compaction?.postTokens !== undefined && compaction.usage === active.requestUsage
+      ? { inputTokens: compaction.postTokens }
+      : active.requestUsage
     if (prompt === undefined) return result.usage
     return {
       ...prompt,
