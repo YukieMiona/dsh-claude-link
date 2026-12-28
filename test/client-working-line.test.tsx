@@ -111,6 +111,7 @@ describe('commands that hold up the turn', () => {
       bash('nested', { parentToolUseId: 'agent-1' }),
       bash('detached', { detail: '{"command":"x","run_in_background":true}' }),
       bash('read', { toolName: 'Read' }),
+      bash('refused'), at(2, { kind: 'permission', phase: 'denied', toolUseId: 'refused' }),
       bash('a'), bash('b'),
     ])).toEqual(['a', 'b'])
   })
@@ -202,6 +203,24 @@ describe('working line above the composer', () => {
     await act(async () => { await Promise.resolve() })
     expect(button.textContent).toBe('Cannot move it')
     expect(button.disabled).toBe(false)
+  })
+
+  it('keeps the button while one of two commands ends, and one moved command is enough', async () => {
+    vi.useFakeTimers({ now: 1_000, toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    const call = (toolUseId: string) => at(1, { kind: 'tool-call', phase: 'started', toolName: 'Bash', toolUseId })
+    const calls = [started(1, 1_000), call('u1'), call('u2'), call('u3')]
+    const { seat } = mount(projection(calls), true, true)
+    act(() => { vi.advanceTimersByTime(3_100) })
+    act(() => {
+      root!.render(<ClaudeWorkingDock sessionId="s1" t={t} backgroundCall={backgroundCall} {...stores(projection([...calls, at(1, { kind: 'tool-result', phase: 'completed', toolUseId: 'u1' })]), { byId: { s1: { running: true } } })} />)
+    })
+    const button = seat.querySelector('button')!
+    backgroundCall.mockClear()
+    backgroundCall.mockResolvedValueOnce('moved').mockResolvedValueOnce('unavailable')
+    await act(async () => { button.click(); await Promise.resolve() })
+    await act(async () => { await Promise.resolve() })
+    expect(backgroundCall.mock.calls).toEqual([['u2'], ['u3']])
+    expect(button.textContent).toBe('Move to background')
   })
 
   it('offers nothing while a permission question waits for the owner', () => {

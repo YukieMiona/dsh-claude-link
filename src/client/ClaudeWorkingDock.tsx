@@ -73,8 +73,9 @@ function BackgroundButton({ commands, backgroundCall, t }: Pick<ClaudeWorkingDoc
   const move = async (): Promise<void> => {
     setState('moving')
     const outcomes = await Promise.all(commands.map(id => backgroundCall(id).catch(() => 'failed')))
-    // A command that ended meanwhile needs no message.
-    setState(outcomes.every(outcome => outcome === 'moved' || outcome === 'not-running') ? 'idle' : 'failed')
+    // Of several calls in one response, some can still wait for their start,
+    // which cannot be moved; one that ended meanwhile needs no message.
+    setState(outcomes.some(outcome => outcome === 'moved') || outcomes.every(outcome => outcome === 'not-running') ? 'idle' : 'failed')
   }
   return (
     <button type="button" style={workingDockButton} disabled={state === 'moving'} onClick={() => { void move() }}>
@@ -96,14 +97,17 @@ export function ClaudeWorkingDock({ sessionId, useClaudeProjection, useSessions,
   const anchor = useRef<HTMLDivElement | null>(null)
   const active = running && owned && wait === undefined && state !== undefined
   const following = useFollowingTail(anchor, active)
-  const blocking = active && state.phase.kind !== 'waiting-you' ? commands.join(' ') : ''
-  const [offered, setOffered] = useState('')
+  const blocking = active && state.phase.kind !== 'waiting-you' && commands.length > 0
+  const [offered, setOffered] = useState(false)
   useEffect(() => {
-    if (blocking === '') return
-    const timer = setTimeout(() => { setOffered(blocking) }, BACKGROUND_OFFER_MS)
-    return () => { clearTimeout(timer) }
+    if (!blocking) return
+    const timer = setTimeout(() => { setOffered(true) }, BACKGROUND_OFFER_MS)
+    return () => {
+      clearTimeout(timer)
+      setOffered(false)
+    }
   }, [blocking])
-  const offer = blocking !== '' && offered === blocking
+  const offer = blocking && offered
   const shown = active && (!following || offer)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -131,7 +135,7 @@ export function ClaudeWorkingDock({ sessionId, useClaudeProjection, useSessions,
         <span style={labelStyle}>{phaseLabel(state.phase, t)}</span>
         <span aria-hidden="true">·</span>
         <span style={clockStyle}>{elapsedClock(now - state.startedAt)}</span>
-        {offer ? <BackgroundButton key={blocking} commands={commands} backgroundCall={backgroundCall} t={t} /> : null}
+        {offer ? <BackgroundButton commands={commands} backgroundCall={backgroundCall} t={t} /> : null}
       </div>
     </div>
   )

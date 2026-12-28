@@ -68,7 +68,8 @@ export function blockingCommands(activities: readonly ClaudeActivityEvent[]): re
     if (activity.toolUseId === undefined) continue
     if (activity.kind === 'tool-call' && activity.phase === 'started') {
       if (activity.toolName === 'Bash' && !/"run_in_background":\s*true/u.test(activity.detail ?? '')) running.add(activity.toolUseId)
-    } else if (activity.kind === 'tool-call' || activity.kind === 'tool-result') {
+    // A refused call can stay without a result.
+    } else if (activity.kind === 'tool-call' || activity.kind === 'tool-result' || (activity.kind === 'permission' && activity.phase === 'denied')) {
       running.delete(activity.toolUseId)
     }
   }
