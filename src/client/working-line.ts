@@ -56,6 +56,26 @@ export function workingState(activities: readonly ClaudeActivityEvent[]): Workin
   return startedAt === undefined ? undefined : { startedAt, phase }
 }
 
+/** The commands that hold up the latest turn: Bash calls of the main
+ *  conversation that run and are not in the background. */
+export function blockingCommands(activities: readonly ClaudeActivityEvent[]): readonly string[] {
+  let turn = -1
+  for (const activity of activities) if (activity.turn > turn) turn = activity.turn
+  const running = new Set<string>()
+  for (const activity of activities) {
+    if (activity.turn !== turn || activity.parentToolUseId !== undefined) continue
+    if (closesTurn(activity)) running.clear()
+    if (activity.toolUseId === undefined) continue
+    if (activity.kind === 'tool-call' && activity.phase === 'started') {
+      if (activity.toolName === 'Bash' && !/"run_in_background":\s*true/u.test(activity.detail ?? '')) running.add(activity.toolUseId)
+    // A refused call can stay without a result.
+    } else if (activity.kind === 'tool-call' || activity.kind === 'tool-result' || (activity.kind === 'permission' && activity.phase === 'denied')) {
+      running.delete(activity.toolUseId)
+    }
+  }
+  return [...running]
+}
+
 function phaseOf(activity: ClaudeActivityEvent): WorkingPhase | undefined {
   switch (activity.kind) {
     // The thinking record is written once the block is complete, so it marks

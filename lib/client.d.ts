@@ -596,6 +596,7 @@ declare const en: {
   readonly turnUsageCost: "${cost} total";
   readonly toolBackground: "Move to background";
   readonly toolBackgrounding: "Moving…";
+  readonly toolBackgroundFailed: "Cannot move it";
   readonly teamTitle: "Team";
   readonly teamTrigger: "Agent Team";
   readonly workflowsTrigger: "Workflows";

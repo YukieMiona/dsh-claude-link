@@ -642,7 +642,7 @@ ${error.stack ?? ''}`
     // end of the dock it covered the repository bar, 2026-12-07).
     order: 1,
     locale: namespace,
-    inject: (): ClaudeWorkingDockInjected => ({ t }),
+    inject: (sessionId: string): ClaudeWorkingDockInjected => ({ t, backgroundCall: toolUseId => backgroundToolCall(sessionId, toolUseId) }),
   }, ClaudeWorkingDock))
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',

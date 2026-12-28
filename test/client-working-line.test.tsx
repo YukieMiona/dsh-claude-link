@@ -8,7 +8,7 @@ import { en, zh, type ClaudeCodeSettingsKey } from '../src/client/locales.ts'
 import type { ClaudeClientProjection } from '../src/client/projection.ts'
 import { ClaudeActivityTail } from '../src/client/ClaudeActivityTail.tsx'
 import { ClaudeWorkingDock } from '../src/client/ClaudeWorkingDock.tsx'
-import { closingDuration, closingLine, closingReason, elapsedClock, workingState } from '../src/client/working-line.ts'
+import { blockingCommands, closingDuration, closingLine, closingReason, elapsedClock, workingState } from '../src/client/working-line.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -101,6 +101,29 @@ function stores(projection: ClaudeClientProjection, sessions: Sessions) {
   }
 }
 
+describe('commands that hold up the turn', () => {
+  const bash = (toolUseId: string, extra: Partial<ClaudeActivityEvent> = {}) => at(2, { kind: 'tool-call', phase: 'started', toolName: 'Bash', toolUseId, detail: '{"command":"sleep 60"}', ...extra })
+
+  it('are the running foreground commands of the main conversation', () => {
+    expect(blockingCommands([
+      started(1), at(1, { kind: 'tool-call', phase: 'started', toolName: 'Bash', toolUseId: 'old' }), started(2),
+      bash('done'), at(2, { kind: 'tool-result', phase: 'completed', toolUseId: 'done' }),
+      bash('nested', { parentToolUseId: 'agent-1' }),
+      bash('detached', { detail: '{"command":"x","run_in_background":true}' }),
+      bash('read', { toolName: 'Read' }),
+      bash('refused'), at(2, { kind: 'permission', phase: 'denied', toolUseId: 'refused' }),
+      bash('a'), bash('b'),
+    ])).toEqual(['a', 'b'])
+  })
+
+  it('are none after the turn', () => {
+    expect(blockingCommands([started(2), bash('a'), at(2, { kind: 'status', phase: 'failed', title: 'Claude Code turn cancelled' })])).toEqual([])
+    expect(blockingCommands([])).toEqual([])
+  })
+})
+
+const backgroundCall = vi.fn(async (_toolUseId: string) => 'moved')
+
 describe('working line above the composer', () => {
   let root: Root | undefined
   let host: HTMLElement | undefined
@@ -124,7 +147,7 @@ describe('working line above the composer', () => {
     document.body.append(host)
     root = createRoot(seat)
     act(() => {
-      root!.render(<ClaudeWorkingDock sessionId="s1" t={t} {...stores(projection, { byId: { s1: { running } } })} />)
+      root!.render(<ClaudeWorkingDock sessionId="s1" t={t} backgroundCall={backgroundCall} {...stores(projection, { byId: { s1: { running } } })} />)
     })
     return { chat, seat }
   }
@@ -137,7 +160,7 @@ describe('working line above the composer', () => {
     const { seat } = mount(waiting, true, true)
     expect(seat.textContent).toContain('Waiting for a free Claude process (8/8)')
     const render = (value: ClaudeClientProjection) => act(() => {
-      root!.render(<ClaudeWorkingDock sessionId="s1" t={zhT} {...stores(value, { byId: { s1: { running: true } } })} />)
+      root!.render(<ClaudeWorkingDock sessionId="s1" t={zhT} backgroundCall={backgroundCall} {...stores(value, { byId: { s1: { running: true } } })} />)
     })
     render(waiting)
     expect(seat.textContent).toBe('正在等待空闲的 Claude 进程（8/8）')
@@ -165,6 +188,50 @@ describe('working line above the composer', () => {
     expect(line.style.display).toBe('none')
   })
 
+  it('offers to move a command to the background after 3 seconds, also at the end of the chat', async () => {
+    vi.useFakeTimers({ now: 1_000, toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    const { seat } = mount(projection([started(1, 1_000), at(1, { kind: 'tool-call', phase: 'started', toolName: 'Bash', toolUseId: 'u1' })]), true, true)
+    act(() => { vi.advanceTimersByTime(2_900) })
+    expect(seat.querySelector('button')).toBeNull()
+    act(() => { vi.advanceTimersByTime(200) })
+    const button = seat.querySelector('button')!
+    expect(button.textContent).toBe('Move to background')
+    expect((button.parentElement as HTMLElement).style.display).toBe('flex')
+    backgroundCall.mockResolvedValueOnce('unavailable')
+    await act(async () => { button.click(); await Promise.resolve() })
+    expect(backgroundCall.mock.calls).toEqual([['u1']])
+    await act(async () => { await Promise.resolve() })
+    expect(button.textContent).toBe('Cannot move it')
+    expect(button.disabled).toBe(false)
+  })
+
+  it('keeps the button while one of two commands ends, and one moved command is enough', async () => {
+    vi.useFakeTimers({ now: 1_000, toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    const call = (toolUseId: string) => at(1, { kind: 'tool-call', phase: 'started', toolName: 'Bash', toolUseId })
+    const calls = [started(1, 1_000), call('u1'), call('u2'), call('u3')]
+    const { seat } = mount(projection(calls), true, true)
+    act(() => { vi.advanceTimersByTime(3_100) })
+    act(() => {
+      root!.render(<ClaudeWorkingDock sessionId="s1" t={t} backgroundCall={backgroundCall} {...stores(projection([...calls, at(1, { kind: 'tool-result', phase: 'completed', toolUseId: 'u1' })]), { byId: { s1: { running: true } } })} />)
+    })
+    const button = seat.querySelector('button')!
+    backgroundCall.mockClear()
+    backgroundCall.mockResolvedValueOnce('moved').mockResolvedValueOnce('unavailable')
+    await act(async () => { button.click(); await Promise.resolve() })
+    await act(async () => { await Promise.resolve() })
+    expect(backgroundCall.mock.calls).toEqual([['u2'], ['u3']])
+    expect(button.textContent).toBe('Move to background')
+  })
+
+  it('offers nothing while a permission question waits for the owner', () => {
+    vi.useFakeTimers({ now: 1_000, toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    const { seat } = mount(projection([
+      started(1, 1_000), at(1, { kind: 'tool-call', phase: 'started', toolName: 'Bash', toolUseId: 'u1' }), at(1, { kind: 'permission', phase: 'started', toolUseId: 'u1' }),
+    ]), true, true)
+    act(() => { vi.advanceTimersByTime(5_000) })
+    expect(seat.querySelector('button')).toBeNull()
+  })
+
   it('reads the chat of a Host that marks the scrollport around it', async () => {
     const { chat, seat } = mount(projection([started(1, 1_000)]), true, true, true)
     const line = seat.querySelector<HTMLElement>('[data-claude-working-dock]')!
@@ -190,7 +257,7 @@ describe('working line above the composer', () => {
     act(() => { root!.unmount() })
     host!.append(seat)
     root = createRoot(seat)
-    act(() => { root!.render(<ClaudeWorkingDock sessionId="s1" t={t} {...stores(projection([started(1, 1_000)]), { byId: { s1: { running: true } } })} />) })
+    act(() => { root!.render(<ClaudeWorkingDock sessionId="s1" t={t} backgroundCall={backgroundCall} {...stores(projection([started(1, 1_000)]), { byId: { s1: { running: true } } })} />) })
     const line = seat.querySelector<HTMLElement>('[data-claude-working-dock]')!
     expect(line.style.display).toBe('none')
     // Its own chat mounts later, scrolled away.
