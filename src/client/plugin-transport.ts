@@ -23,6 +23,7 @@
  * of the remaining three. The panel that diagnoses a saturated pool is
  * therefore the one request that cannot be starved by it.
  */
+import { noteServerDate } from './server-clock.ts'
 import {
   CLIENT_GRACE_MS,
   PLUGIN_GLOBAL_PERMITS,
@@ -208,6 +209,7 @@ async function dispatch<T>(
     try {
       const timeout = AbortSignal.timeout(clientBudgetMs(budget))
       const signal = cancel === undefined ? timeout : AbortSignal.any([cancel, timeout])
+      const sentAt = Date.now()
       const response = await send(url, {
         method,
         credentials: 'same-origin',
@@ -217,6 +219,7 @@ async function dispatch<T>(
           : { accept: 'application/json', 'content-type': 'application/json' },
         ...(options?.json === undefined ? {} : { body: JSON.stringify(options.json) }),
       })
+      noteServerDate(response.headers?.get('date'), sentAt)
       return await decode<T>(response)
     } catch (error) {
       throw failureOf(error, cancel)
@@ -319,6 +322,7 @@ async function openStream(
   const url = withQuery(path, options?.query)
   const free = reserved ? once(() => { projectionHeld = false }) : await acquire(lane)
   try {
+    const sentAt = Date.now()
     const response = await send(url, {
       method: options?.method ?? 'GET',
       credentials: 'same-origin',
@@ -326,6 +330,7 @@ async function openStream(
       headers: options?.json === undefined ? { accept: 'application/x-ndjson' } : { accept: 'application/x-ndjson', 'content-type': 'application/json' },
       ...(options?.json === undefined ? {} : { body: JSON.stringify(options.json) }),
     })
+    noteServerDate(response.headers?.get('date'), sentAt)
     if (!response.ok || response.body === null) {
       free()
       if (response.status === 404) {

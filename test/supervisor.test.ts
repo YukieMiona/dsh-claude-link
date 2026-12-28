@@ -4101,7 +4101,7 @@ describe('Claude supervisor', () => {
     expect(owner.events.some(event => event.type === 'tool/call' || event.type === 'tool/result')).toBe(false)
     await expect(projection(runtime)).resolves.toMatchObject({
       activities: expect.arrayContaining([
-        expect.objectContaining({ kind: 'tool-call', toolUseId: 'tool-1', toolName: 'Bash' }),
+        expect.objectContaining({ kind: 'tool-call', toolUseId: 'tool-1', toolName: 'Bash', at: expect.any(Number) }),
         expect.objectContaining({ kind: 'tool-result', toolUseId: 'tool-1', detail: 'listed' }),
       ]),
     })

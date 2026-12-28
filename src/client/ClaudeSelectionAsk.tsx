@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { askAboutSelection, type AskProgress } from './ask-api.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import { ClaudeMarkdown, useClaudeMarkdownLabels } from './markdown-labels.tsx'
+import { offerSelectionActions, selectionSeated, subscribeSelectionSeat } from './selection-seat.ts'
 import * as styles from './styles.ts'
 
 export interface ClaudeSelectionAskInjected {
@@ -103,6 +104,11 @@ export function selectionInfoOf(selection: Selection | null, sessionId: string |
   }
 }
 
+function sameRange(a: Range | undefined, b: Range): boolean {
+  return a !== undefined && a.startContainer === b.startContainer && a.startOffset === b.startOffset
+    && a.endContainer === b.endContainer && a.endOffset === b.endOffset
+}
+
 export function toolbarPosition(rect: SelectionRect, viewportWidth: number): { top: number; left: number } {
   return {
     top: Math.max(8, rect.top - 40),
@@ -143,7 +149,7 @@ export function CopyIcon() {
   )
 }
 
-function AskIcon() {
+export function AskIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M2.75 2.75h10.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H8.2l-3.2 2.9v-2.9H2.75a1 1 0 0 1-1-1v-6.5a1 1 0 0 1 1-1Z" />
@@ -181,6 +187,7 @@ export function ClaudeSelectionAsk({ t, currentSessionId, ownsSession, insertInt
   const toolbarRef = useRef<HTMLDivElement>(null)
   const controller = useRef<AbortController>()
   const openRef = useRef(false)
+  const seated = useSyncExternalStore(subscribeSelectionSeat, selectionSeated, () => false)
   openRef.current = open
 
   const close = useCallback((): void => {
@@ -274,7 +281,24 @@ export function ClaudeSelectionAsk({ t, currentSessionId, ownsSession, insertInt
     return () => clearTimeout(timer)
   }, [copied])
 
-  if (selection === undefined || rect === undefined) return <span data-dsh-claude-selection-ask="armed" hidden />
+  // A selection that had the Host's bar gets no toolbar of its own when that
+  // bar closes: a press beside the bar closes it, and ours would come up.
+  const held = useRef<Range>()
+  if (seated && selection !== undefined) held.current = selection.range
+  // The Host's bar shows the same actions for this selection.
+  useEffect(() => {
+    if (selection === undefined || open) return
+    return offerSelectionActions({
+      sessionId: selection.sessionId,
+      copy: () => navigator.clipboard.writeText(selection.text).then(() => true, () => false),
+      ask: () => {
+        setSide(popupSide(rectOf(selection.range), window.innerHeight))
+        setOpen(true)
+      },
+    })
+  }, [selection, open])
+
+  if (selection === undefined || rect === undefined || (!open && (seated || sameRange(held.current, selection.range)))) return <span data-dsh-claude-selection-ask="armed" hidden />
 
   const copy = (text: string, what: 'selection' | 'answer'): void => {
     void navigator.clipboard.writeText(text).then(() => { setCopied(what) }, () => undefined)

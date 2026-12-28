@@ -34,6 +34,7 @@ import { ClaudeReviewComments, type ClaudeReviewCommentsInjected } from './Claud
 import { CLAUDE_TAB_KINDS, registerClaudeSidebarTabs } from './sidebar-tabs.tsx'
 import { dshChildrenHook, type ChildModelStore } from './dsh-children.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import { ClaudeSelectionActions, type SelectionActionOwnerProps } from './ClaudeSelectionActions.tsx'
 import { ClaudeSelectionAsk } from './ClaudeSelectionAsk.tsx'
 import { claudeBootCheckFindings } from './boot-check.ts'
 import { watchClaudeComposerBar } from './composer-style-probe.ts'
@@ -71,6 +72,8 @@ import { installComposerKeys, registerFixedRows, watchEscapeSequence, type Fixed
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     'shell.overlay': { kind: 'list'; scope: 'root' }
+    /** Declared by the Host's message quotes: more actions in its selection bar. */
+    'conversation.chat.selection-actions': { kind: 'list'; scope: 'session'; owner: SelectionActionOwnerProps }
   }
 }
 
@@ -667,6 +670,13 @@ ${error.stack ?? ''}`
     locale: namespace,
     inject: (): ClaudeSideQuestionInjected => ({ t, close: closeSideQuestion }),
   }, ClaudeSideQuestion))
+  ctx.slots.inject('conversation.chat.selection-actions', () => ctx.slots.register({
+    name: 'conversation.chat.selection-actions',
+    id: 'claude-selection-actions',
+    order: 1,
+    locale: namespace,
+    inject: (sessionId: string) => ({ t, sessionId }),
+  }, ClaudeSelectionActions))
   // Selection toolbar over assistant replies (copy / ask a follow-up). Root
   // scoped: it resolves the on-screen session itself and only arms inside
   // sessions this plugin owns.

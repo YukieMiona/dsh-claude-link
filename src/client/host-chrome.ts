@@ -81,12 +81,18 @@ const THEME_COMPACT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] .dsh-claude-panel-c
 const EMPTY_ANSWER_BLOCK_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] [data-chat-flow-kind="assistant-step"] [data-text-interaction-source]:empty{display:none!important}`
 const DUPLICATE_CONTEXT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] [data-session-panel-section="claude-style-context"]{display:none!important}`
 
+/** The Host folds steps without prose into one group and gives the open group
+ *  400px with a scroll bar of its own. Behind the output of an earlier command
+ *  the thinking and the running command were out of sight, and the page looked
+ *  stopped. The chat scrolls already, so the group takes the height it needs. */
+const STEP_GROUP_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] [data-step-process-body]{max-height:none!important;overflow:visible!important;mask-image:none!important}`
+
 /** The display switches of the plugin's settings (display-switches.ts). */
 export const HIDE_TURN_DURATION_ATTRIBUTE = 'data-dsh-claude-hide-turn-duration'
 export const HIDE_WORKING_DOCK_ATTRIBUTE = 'data-dsh-claude-hide-working-dock'
 const DISPLAY_SWITCH_CSS = `body[${HIDE_TURN_DURATION_ATTRIBUTE}] .dsh-claude-turn-closing{display:none!important}body[${HIDE_WORKING_DOCK_ATTRIBUTE}] [data-claude-working-dock]{display:none!important}`
 
-export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${FORGE_WORKTREE_CSS}${THEME_COMPACT_CSS}${DUPLICATE_CONTEXT_CSS}${EMPTY_ANSWER_BLOCK_CSS}${DISPLAY_SWITCH_CSS}`
+export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${FORGE_WORKTREE_CSS}${THEME_COMPACT_CSS}${DUPLICATE_CONTEXT_CSS}${EMPTY_ANSWER_BLOCK_CSS}${STEP_GROUP_CSS}${DISPLAY_SWITCH_CSS}`
 
 /** The Host's viewport, with the phone keyboard shrinking the layout.
  *

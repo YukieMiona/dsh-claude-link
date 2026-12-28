@@ -3939,6 +3939,7 @@ export class ClaudeSupervisor {
           ...(message.parentToolUseId === undefined ? {} : { parentToolUseId: message.parentToolUseId }),
           toolName: message.toolName,
           title: message.toolName,
+          ...(message.parentToolUseId === undefined ? { at: Date.now() } : {}),
           summary: message.parentToolUseId === undefined ? rootCallSummary(message.toolName, message.input) : `Subagent called ${message.toolName}`,
           // A subagent's calls keep their input too: the teammate panel titles
           // each row from it. normalizeActivity caps nested detail small.

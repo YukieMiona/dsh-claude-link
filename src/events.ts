@@ -114,9 +114,10 @@ export interface ClaudeActivityEvent {
   /** Set on a plugin-drawn root call whose call record was written: the
    *  card draws at that record, in call order, not in the step's group. */
   anchored?: true
-  /** Wall-clock start (epoch ms). Set on the turn-started status only: the
-   *  working line above the composer counts from it, and a reloaded page
-   *  gets the same clock. Every other record still carries no time. */
+  /** Wall-clock start (epoch ms), on the turn-started status and on the start
+   *  of a call of the main conversation: the working line above the composer
+   *  counts from it, and a reloaded page gets the same clock. Every other
+   *  record carries no time. */
   at?: number
 }
 
