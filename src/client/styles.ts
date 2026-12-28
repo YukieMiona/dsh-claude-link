@@ -1073,6 +1073,18 @@ const dockSurface: CSSProperties = {
  *  so showing or hiding the line never moves the chat or the composer. */
 export const floatSeat: CSSProperties = { position: 'relative', height: 0 }
 
+/** The button in the working line. */
+export const workingDockButton: CSSProperties = {
+  flex: 'none',
+  font: 'inherit',
+  padding: '1px 8px',
+  borderRadius: 6,
+  border: '1px solid var(--dsw-alias-border-l1, color-mix(in srgb, currentColor 18%, transparent))',
+  background: 'transparent',
+  color: 'var(--dsw-alias-label-primary)',
+  cursor: 'pointer',
+}
+
 /** The working line above the composer. It floats over the foot of the chat
  *  (its seat has no height), centred on the dock bars' width. */
 export const workingDock: CSSProperties = {

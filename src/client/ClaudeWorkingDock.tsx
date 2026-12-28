@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import type { ClaudeClientProjection } from './projection.ts'
-import { floatSeat, workingDock as dockStyle } from './styles.ts'
-import { elapsedClock, phaseLabel, workingState } from './working-line.ts'
+import { floatSeat, workingDock as dockStyle, workingDockButton } from './styles.ts'
+import { blockingCommands, elapsedClock, phaseLabel, workingState } from './working-line.ts'
 
 export interface ClaudeWorkingDockInjected {
   t: (key: ClaudeCodeSettingsKey, params?: Record<string, unknown>) => string
+  /** Moves one running command to the background; resolves with `moved` or the reason why not. */
+  backgroundCall: (toolUseId: string) => Promise<string>
 }
 
 export interface ClaudeWorkingDockProps extends ClaudeWorkingDockInjected {
@@ -61,18 +63,48 @@ function useFollowingTail(anchor: React.RefObject<HTMLElement | null>, active: b
   return following
 }
 
+/** A command shorter than this gets no button. */
+const BACKGROUND_OFFER_MS = 3_000
+
+/** Move the commands that hold up the turn to the background, as Ctrl+B in the
+ *  terminal does. The Host draws the command cards and has no control for it. */
+function BackgroundButton({ commands, backgroundCall, t }: Pick<ClaudeWorkingDockInjected, 'backgroundCall' | 't'> & { commands: readonly string[] }) {
+  const [state, setState] = useState<'idle' | 'moving' | 'failed'>('idle')
+  const move = async (): Promise<void> => {
+    setState('moving')
+    const outcomes = await Promise.all(commands.map(id => backgroundCall(id).catch(() => 'failed')))
+    // A command that ended meanwhile needs no message.
+    setState(outcomes.every(outcome => outcome === 'moved' || outcome === 'not-running') ? 'idle' : 'failed')
+  }
+  return (
+    <button type="button" style={workingDockButton} disabled={state === 'moving'} onClick={() => { void move() }}>
+      {t(state === 'moving' ? 'toolBackgrounding' : state === 'failed' ? 'toolBackgroundFailed' : 'toolBackground')}
+    </button>
+  )
+}
+
 /** The running turn's working line, repeated above the composer while the
- *  owner has scrolled away from it. Static text: the clock ticks once a
+ *  owner has scrolled away from it, or while a command holds up the turn, with
+ *  a button that moves it to the background. Static text: the clock ticks once a
  *  second only while the line shows, and nothing animates. */
-export function ClaudeWorkingDock({ sessionId, useClaudeProjection, useSessions, t }: ClaudeWorkingDockProps) {
+export function ClaudeWorkingDock({ sessionId, useClaudeProjection, useSessions, t, backgroundCall }: ClaudeWorkingDockProps) {
   const running = useSessions(value => value.byId[sessionId]?.running === true)
   const owned = useClaudeProjection(value => value.owned)
   const wait = useClaudeProjection(value => value.processWait)
   const state = useClaudeProjection(value => workingState(value.activities), sameWorkingState)
+  const commands = useClaudeProjection(value => blockingCommands(value.activities), sameList)
   const anchor = useRef<HTMLDivElement | null>(null)
   const active = running && owned && wait === undefined && state !== undefined
   const following = useFollowingTail(anchor, active)
-  const shown = active && !following
+  const blocking = active && state.phase.kind !== 'waiting-you' ? commands.join(' ') : ''
+  const [offered, setOffered] = useState('')
+  useEffect(() => {
+    if (blocking === '') return
+    const timer = setTimeout(() => { setOffered(blocking) }, BACKGROUND_OFFER_MS)
+    return () => { clearTimeout(timer) }
+  }, [blocking])
+  const offer = blocking !== '' && offered === blocking
+  const shown = active && (!following || offer)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!shown) return
@@ -93,14 +125,20 @@ export function ClaudeWorkingDock({ sessionId, useClaudeProjection, useSessions,
     // The inline display would beat the `hidden` attribute, so hiding is in
     // the style itself.
     <div style={floatSeat}>
-      <div ref={anchor} data-claude-working-dock="" hidden={!shown} style={shown ? dockStyle : hiddenStyle}>
+      {/* The display setting that hides the line finds it by the mark: a line with the button stays. */}
+      <div ref={anchor} data-claude-working-dock={offer ? undefined : ''} hidden={!shown} style={shown ? dockStyle : hiddenStyle}>
         <span aria-hidden="true" style={glyphStyle}>✻</span>
         <span style={labelStyle}>{phaseLabel(state.phase, t)}</span>
         <span aria-hidden="true">·</span>
         <span style={clockStyle}>{elapsedClock(now - state.startedAt)}</span>
+        {offer ? <BackgroundButton key={blocking} commands={commands} backgroundCall={backgroundCall} t={t} /> : null}
       </div>
     </div>
   )
+}
+
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index])
 }
 
 function sameWorkingState(a: ReturnType<typeof workingState>, b: ReturnType<typeof workingState>): boolean {
