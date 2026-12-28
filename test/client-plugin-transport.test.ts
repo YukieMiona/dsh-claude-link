@@ -9,6 +9,7 @@ import {
   pluginWrite,
 } from '../src/client/plugin-transport.ts'
 import { ClaudeProjectionStore } from '../src/client/projection.ts'
+import { noteServerDate, serverNow } from '../src/client/server-clock.ts'
 import { PLUGIN_GLOBAL_PERMITS, PLUGIN_LANE_CAPS, QUEUE_WAIT_BUDGET_MS, clientBudgetMs } from '../src/plugin-budget.ts'
 
 afterEach(() => {
@@ -46,6 +47,18 @@ function answers(body: unknown): { fetch: typeof fetch; calls: () => number } {
 }
 
 describe('plugin transport connection budget', () => {
+  it('learns the clock of the Host from a read and from a stream', async () => {
+    const hour = 3_600_000
+    const ahead = (hours: number): typeof fetch => (async () => new Response('{}', { headers: { date: new Date(Date.now() + hours * hour).toUTCString() } })) as unknown as typeof fetch
+    __setPluginFetch(ahead(1))
+    await pluginRead('/clock', 'fast')
+    expect(Math.round((serverNow() - Date.now()) / hour)).toBe(1)
+    __setPluginFetch(ahead(2))
+    await pluginNdjson('/clock', new AbortController().signal)
+    expect(Math.round((serverNow() - Date.now()) / hour)).toBe(2)
+    noteServerDate(new Date().toUTCString(), Date.now())
+  })
+
   it('carries every session on one connection', async () => {
     // The reported bug, as an assertion. The plugin opened one stream per
     // session and the overview subscribes one per LISTED session, so a user

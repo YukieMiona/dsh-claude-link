@@ -29,6 +29,19 @@ describe('working state of the latest turn', () => {
     expect(workingState([started(2, 9_000), call])).toEqual({ startedAt: 9_000, phase: { kind: 'tool', name: 'Bash', since: 600_000 } })
   })
 
+  it('stays with the call that still runs after a permission answer or the result of another call', () => {
+    const a = at(2, { kind: 'tool-call', phase: 'started', toolName: 'Bash', toolUseId: 'a', at: 10_000 })
+    const asked = at(2, { kind: 'permission', phase: 'started', toolUseId: 'a' })
+    const allowed = at(2, { kind: 'permission', phase: 'completed', toolUseId: 'a' })
+    const bash = { kind: 'tool', name: 'Bash', since: 10_000 }
+    expect(workingState([started(2), a, asked])?.phase).toEqual({ kind: 'waiting-you' })
+    expect(workingState([started(2), a, asked, allowed])?.phase).toEqual(bash)
+    const b = at(2, { kind: 'tool-call', phase: 'started', toolName: 'Read', toolUseId: 'b', at: 12_000 })
+    const read = at(2, { kind: 'tool-result', phase: 'completed', toolUseId: 'b' })
+    expect(workingState([started(2), a, b, read])?.phase).toEqual(bash)
+    expect(workingState([started(2), a, b, read, at(2, { kind: 'tool-result', phase: 'completed', toolUseId: 'a' })])?.phase).toEqual({ kind: 'working' })
+  })
+
   it('names the tool the main conversation runs, and goes back to working when it ends', () => {
     const call = at(2, { kind: 'tool-call', phase: 'started', toolName: 'Bash', toolUseId: 'u1' })
     expect(workingState([started(1, 5), at(1, { kind: 'status', phase: 'completed', title: 'Claude Code turn completed' }), started(2, 9_000), call]))

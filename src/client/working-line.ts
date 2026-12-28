@@ -36,6 +36,8 @@ export function workingState(activities: readonly ClaudeActivityEvent[]): Workin
   if (turn < 0) return undefined
   let startedAt: number | undefined
   let phase: WorkingPhase = { kind: 'working' }
+  // Calls without a result yet, oldest first.
+  const open = new Map<string, WorkingPhase>()
   for (const activity of activities) {
     if (activity.turn !== turn || activity.parentToolUseId !== undefined) continue
     if (closesTurn(activity)) return undefined
@@ -52,7 +54,13 @@ export function workingState(activities: readonly ClaudeActivityEvent[]): Workin
       continue
     }
     const next = phaseOf(activity)
-    if (next !== undefined) phase = next
+    if (activity.toolUseId !== undefined && (activity.kind === 'tool-call' || activity.kind === 'tool-result')) {
+      if (next?.kind === 'tool') open.set(activity.toolUseId, next)
+      else open.delete(activity.toolUseId)
+    }
+    // An answered permission question and the result of one of several calls
+    // both leave a call that still runs.
+    if (next !== undefined) phase = next.kind === 'working' && activity.kind !== 'thinking' ? [...open.values()][0] ?? next : next
   }
   return startedAt === undefined ? undefined : { startedAt, phase }
 }

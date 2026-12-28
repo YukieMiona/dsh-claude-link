@@ -104,6 +104,11 @@ export function selectionInfoOf(selection: Selection | null, sessionId: string |
   }
 }
 
+function sameRange(a: Range | undefined, b: Range): boolean {
+  return a !== undefined && a.startContainer === b.startContainer && a.startOffset === b.startOffset
+    && a.endContainer === b.endContainer && a.endOffset === b.endOffset
+}
+
 export function toolbarPosition(rect: SelectionRect, viewportWidth: number): { top: number; left: number } {
   return {
     top: Math.max(8, rect.top - 40),
@@ -276,6 +281,10 @@ export function ClaudeSelectionAsk({ t, currentSessionId, ownsSession, insertInt
     return () => clearTimeout(timer)
   }, [copied])
 
+  // A selection that had the Host's bar gets no toolbar of its own when that
+  // bar closes: a press beside the bar closes it, and ours would come up.
+  const held = useRef<Range>()
+  if (seated && selection !== undefined) held.current = selection.range
   // The Host's bar shows the same actions for this selection.
   useEffect(() => {
     if (selection === undefined || open) return
@@ -289,7 +298,7 @@ export function ClaudeSelectionAsk({ t, currentSessionId, ownsSession, insertInt
     })
   }, [selection, open])
 
-  if (selection === undefined || rect === undefined || (seated && !open)) return <span data-dsh-claude-selection-ask="armed" hidden />
+  if (selection === undefined || rect === undefined || (!open && (seated || sameRange(held.current, selection.range)))) return <span data-dsh-claude-selection-ask="armed" hidden />
 
   const copy = (text: string, what: 'selection' | 'answer'): void => {
     void navigator.clipboard.writeText(text).then(() => { setCopied(what) }, () => undefined)

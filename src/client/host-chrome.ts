@@ -85,7 +85,7 @@ const DUPLICATE_CONTEXT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] [data-session-p
  *  400px with a scroll bar of its own. Behind the output of an earlier command
  *  the thinking and the running command were out of sight, and the page looked
  *  stopped. The chat scrolls already, so the group takes the height it needs. */
-const STEP_GROUP_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] [data-step-process-body]{max-height:none!important;overflow-y:visible!important;mask-image:none!important}`
+const STEP_GROUP_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] [data-step-process-body]{max-height:none!important;overflow:visible!important;mask-image:none!important}`
 
 /** The display switches of the plugin's settings (display-switches.ts). */
 export const HIDE_TURN_DURATION_ATTRIBUTE = 'data-dsh-claude-hide-turn-duration'

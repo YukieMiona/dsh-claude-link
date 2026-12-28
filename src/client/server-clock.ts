@@ -9,7 +9,14 @@ const TOLERANCE_MS = 2_000
 
 let offset = 0
 
-export function noteServerDate(header: string | null | undefined, now = Date.now()): void {
+/** An answer that this page reads long after it was sent tells an old time:
+ *  the device can sleep between the two. */
+const LATE_MS = 5_000
+
+/** `sentAt`: when this page sent the request. */
+export function noteServerDate(header: string | null | undefined, sentAt: number): void {
+  const now = Date.now()
+  if (now - sentAt > LATE_MS) return
   const server = header === null || header === undefined ? Number.NaN : Date.parse(header)
   if (Number.isNaN(server)) return
   const difference = server - now

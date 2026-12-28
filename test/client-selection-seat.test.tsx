@@ -31,9 +31,10 @@ describe('one toolbar for a selection', () => {
     vi.useRealTimers()
   })
 
-  const select = (): void => {
+  const select = (from = 0): void => {
     const range = document.createRange()
-    range.selectNodeContents(document.querySelector('p')!)
+    range.setStart(document.querySelector('p')!.firstChild!, from)
+    range.setEnd(document.querySelector('p')!.firstChild!, 19)
     document.getSelection()!.removeAllRanges()
     document.getSelection()!.addRange(range)
     act(() => {
@@ -50,7 +51,11 @@ describe('one toolbar for a selection', () => {
     const seat = mount(<ClaudeSelectionActions t={t} sessionId="s1" dismiss={() => {}} />)
     expect(own.host.querySelector('[role=toolbar]')).toBeNull()
     expect(seat.host.querySelectorAll('button')).toHaveLength(2)
+    // A press beside the Host's bar closes it: the same selection stays without a toolbar.
     seat.end()
+    select()
+    expect(own.host.querySelector('[role=toolbar]')).toBeNull()
+    select(3)
     expect(own.host.querySelector('[role=toolbar]')).not.toBeNull()
   })
 
