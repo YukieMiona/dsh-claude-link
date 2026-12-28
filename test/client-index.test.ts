@@ -270,6 +270,14 @@ describe('Claude client slot registration', () => {
     expect(repositoryStatus?.order).toBeGreaterThan(20)
     expect(repositoryStatus?.order).toBeLessThan(21)
     expect(repositoryStatus?.name).toBe('conversation.input.dock')
+    // The floating lines have no height of their own and cover what stands
+    // above them, so they come before the Host's task bar (order 0), the
+    // first bar of the dock.
+    for (const id of ['claude-working-dock', 'claude-compact-card']) {
+      const floating = registrations.find(entry => entry.id === id)
+      expect(floating?.name).toBe('conversation.input.dock')
+      expect(floating?.order).toBeLessThan(0)
+    }
     // The collapsed line sits under the composer, first in the Host's
     // statistics row (its usage pills hold orders 0 and 1).
     const repositoryLine = registrations.find(entry => entry.id === 'claude-repository-line')
