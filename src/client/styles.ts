@@ -2227,6 +2227,14 @@ export const askHighlightCss = `
 }
 `
 
+/** The plugin's actions inside the Host's selection bar. */
+export const selectionActions: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 2,
+  paddingInlineEnd: 6,
+}
+
 export const askToolbar: CSSProperties = {
   position: 'fixed',
   zIndex: 2000,

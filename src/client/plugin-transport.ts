@@ -23,6 +23,7 @@
  * of the remaining three. The panel that diagnoses a saturated pool is
  * therefore the one request that cannot be starved by it.
  */
+import { noteServerDate } from './server-clock.ts'
 import {
   CLIENT_GRACE_MS,
   PLUGIN_GLOBAL_PERMITS,
@@ -217,6 +218,7 @@ async function dispatch<T>(
           : { accept: 'application/json', 'content-type': 'application/json' },
         ...(options?.json === undefined ? {} : { body: JSON.stringify(options.json) }),
       })
+      noteServerDate(response.headers?.get('date'))
       return await decode<T>(response)
     } catch (error) {
       throw failureOf(error, cancel)
@@ -326,6 +328,7 @@ async function openStream(
       headers: options?.json === undefined ? { accept: 'application/x-ndjson' } : { accept: 'application/x-ndjson', 'content-type': 'application/json' },
       ...(options?.json === undefined ? {} : { body: JSON.stringify(options.json) }),
     })
+    noteServerDate(response.headers?.get('date'))
     if (!response.ok || response.body === null) {
       free()
       if (response.status === 404) {

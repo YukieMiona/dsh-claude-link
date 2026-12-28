@@ -24,6 +24,11 @@ const started = (turn: number, time = 1_000): ClaudeActivityEvent =>
   at(turn, { kind: 'status', phase: 'started', title: 'Claude Code turn started', at: time })
 
 describe('working state of the latest turn', () => {
+  it('counts a call from its own start, not from the start of the turn', () => {
+    const call = at(2, { kind: 'tool-call', phase: 'started', toolName: 'Bash', toolUseId: 'u1', at: 600_000 })
+    expect(workingState([started(2, 9_000), call])).toEqual({ startedAt: 9_000, phase: { kind: 'tool', name: 'Bash', since: 600_000 } })
+  })
+
   it('names the tool the main conversation runs, and goes back to working when it ends', () => {
     const call = at(2, { kind: 'tool-call', phase: 'started', toolName: 'Bash', toolUseId: 'u1' })
     expect(workingState([started(1, 5), at(1, { kind: 'status', phase: 'completed', title: 'Claude Code turn completed' }), started(2, 9_000), call]))

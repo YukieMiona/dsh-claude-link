@@ -4,6 +4,11 @@ import { HOST_CHROME_CSS, withKeyboardResize } from '../src/client/host-chrome.t
 import { CLAUDE_SEAT_ATTRIBUTE } from '../src/client/preset-seat-mark.ts'
 
 describe('host chrome suppression', () => {
+  it('gives an open step group of a Claude session its full height, and leaves other sessions alone', () => {
+    expect(HOST_CHROME_CSS).toContain('body[data-dsh-claude-session] [data-step-process-body]{max-height:none!important;')
+    expect(HOST_CHROME_CSS).not.toMatch(/(^|\})\[data-step-process-body\]/)
+  })
+
   it('hides the Host Session log capsule by its CSS Module local name', () => {
     // The emitted class carries a build hash; matching the local name is what
     // survives a Host rebuild.

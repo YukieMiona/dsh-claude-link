@@ -6,7 +6,8 @@ type Translate = (key: ClaudeCodeSettingsKey, params?: Record<string, unknown>) 
 /** What the running turn is doing now, for the working line above the composer. */
 export type WorkingPhase =
   | { readonly kind: 'writing' | 'waiting-tasks' | 'waiting-you' | 'working' }
-  | { readonly kind: 'tool'; readonly name: string }
+  /** `since`: when the call started. A record from before the field has none. */
+  | { readonly kind: 'tool'; readonly name: string; readonly since?: number }
 
 export interface WorkingState {
   readonly startedAt: number
@@ -94,7 +95,7 @@ function phaseOf(activity: ClaudeActivityEvent): WorkingPhase | undefined {
       const done = activity.phase === 'completed' || activity.phase === 'failed' || activity.phase === 'denied'
       if (done) return { kind: 'working' }
       const name = activity.toolName ?? (activity.kind === 'subagent' ? 'Agent' : undefined)
-      return name === undefined ? { kind: 'working' } : { kind: 'tool', name }
+      return name === undefined ? { kind: 'working' } : { kind: 'tool', name, ...(activity.at === undefined ? {} : { since: activity.at }) }
     }
     case 'tool-result':
       return { kind: 'working' }

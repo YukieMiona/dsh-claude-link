@@ -3,6 +3,7 @@ import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import type { ClaudeClientProjection } from './projection.ts'
 import { floatSeat, workingDock as dockStyle, workingDockButton } from './styles.ts'
+import { serverNow } from './server-clock.ts'
 import { blockingCommands, elapsedClock, phaseLabel, workingState } from './working-line.ts'
 
 export interface ClaudeWorkingDockInjected {
@@ -109,11 +110,11 @@ export function ClaudeWorkingDock({ sessionId, useClaudeProjection, useSessions,
   }, [blocking])
   const offer = blocking && offered
   const shown = active && (!following || offer)
-  const [now, setNow] = useState(() => Date.now())
+  const [now, setNow] = useState(serverNow)
   useEffect(() => {
     if (!shown) return
-    setNow(Date.now())
-    const timer = setInterval(() => { setNow(Date.now()) }, 1000)
+    setNow(serverNow())
+    const timer = setInterval(() => { setNow(serverNow()) }, 1000)
     return () => { clearInterval(timer) }
   }, [shown])
   // Admission precedes the first activity. Show this even at the end of the chat.
@@ -134,7 +135,7 @@ export function ClaudeWorkingDock({ sessionId, useClaudeProjection, useSessions,
         <span aria-hidden="true" style={glyphStyle}>✻</span>
         <span style={labelStyle}>{phaseLabel(state.phase, t)}</span>
         <span aria-hidden="true">·</span>
-        <span style={clockStyle}>{elapsedClock(now - state.startedAt)}</span>
+        <span style={clockStyle}>{elapsedClock(now - ((state.phase.kind === 'tool' ? state.phase.since : undefined) ?? state.startedAt))}</span>
         {offer ? <BackgroundButton commands={commands} backgroundCall={backgroundCall} t={t} /> : null}
       </div>
     </div>
@@ -149,7 +150,7 @@ function sameWorkingState(a: ReturnType<typeof workingState>, b: ReturnType<type
   if (a === b) return true
   if (a === undefined || b === undefined) return false
   return a.startedAt === b.startedAt && a.phase.kind === b.phase.kind
-    && (a.phase.kind !== 'tool' || (b.phase.kind === 'tool' && a.phase.name === b.phase.name))
+    && (a.phase.kind !== 'tool' || (b.phase.kind === 'tool' && a.phase.name === b.phase.name && a.phase.since === b.phase.since))
 }
 
 const hiddenStyle: React.CSSProperties = { display: 'none' }
