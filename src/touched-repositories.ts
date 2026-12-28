@@ -6,10 +6,9 @@
  *  repository read keyed off the session's own cwd. The file tools' arguments
  *  are already on the activity log, so the extra roots are derived from there
  *  rather than tracked as new state. */
-import { stat } from 'node:fs/promises'
 import { dirname, isAbsolute } from 'node:path'
 import type { ClaudeActivityEvent } from './events.ts'
-import type { RepositoryStatus } from './repository-status.ts'
+import { isDirectory, type RepositoryStatus } from './repository-status.ts'
 
 const FILE_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit'])
 /** The activity detail is a redacted JSON string that may be cut short, so
@@ -200,14 +199,6 @@ export function touchedPullRequests(activities: readonly ClaudeActivityEvent[], 
     }
   }
   return [...found.values()]
-}
-
-export async function isDirectory(path: string): Promise<boolean> {
-  try {
-    return (await stat(path)).isDirectory()
-  } catch {
-    return false
-  }
 }
 
 /** Repository roots behind the touched paths, minus the session's own, in

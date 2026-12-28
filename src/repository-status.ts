@@ -4,7 +4,6 @@ import type { SubprocessHandle, SubprocessRuntime } from '@deepseek-ai/dsh-subpr
 import { diffFuncnameArgs } from './diff-funcname.ts'
 import { memoizeExecutable } from './http.ts'
 import { toolPathEnv } from './spawn.ts'
-import { isDirectory } from './touched-repositories.ts'
 
 const MAX_OUTPUT_BYTES = 64 * 1024
 /** What the diff panel receives: whole files packed under this budget. */
@@ -541,6 +540,14 @@ export class RepositoryFileError extends Error {
     super(message)
     this.name = 'RepositoryFileError'
     this.code = code
+  }
+}
+
+export async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory()
+  } catch {
+    return false
   }
 }
 
