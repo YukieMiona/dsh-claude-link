@@ -640,10 +640,10 @@ ${error.stack ?? ''}`
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',
     id: 'claude-working-dock',
-    // First in the dock: it floats upward from a seat with no height, so
-    // it lies over the foot of the chat and never over a dock bar (at the
-    // end of the dock it covered the repository bar, 2026-12-07).
-    order: 1,
+    // Before every dock bar, the Host's task bar (0) included: it floats
+    // upward from a seat with no height, so from there it lies over the foot
+    // of the chat. After a bar, it covers that bar.
+    order: -2,
     locale: namespace,
     inject: (sessionId: string): ClaudeWorkingDockInjected => ({ t, backgroundCall: toolUseId => backgroundToolCall(sessionId, toolUseId) }),
   }, ClaudeWorkingDock))
@@ -652,7 +652,7 @@ ${error.stack ?? ''}`
     id: 'claude-compact-card',
     // Floats like the working line, from the top of the dock; the two never
     // show at once (the card shows only between turns).
-    order: 1.1,
+    order: -1,
     locale: namespace,
     inject: (sessionId: string): ClaudeCompactCardInjected => ({
       t,

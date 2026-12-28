@@ -8,6 +8,7 @@ import { en, zh, type ClaudeCodeSettingsKey } from '../src/client/locales.ts'
 import type { ClaudeClientProjection } from '../src/client/projection.ts'
 import { ClaudeActivityTail } from '../src/client/ClaudeActivityTail.tsx'
 import { ClaudeWorkingDock } from '../src/client/ClaudeWorkingDock.tsx'
+import { workingDock } from '../src/client/styles.ts'
 import { blockingCommands, closingDuration, closingLine, closingReason, elapsedClock, workingState } from '../src/client/working-line.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -188,6 +189,11 @@ describe('working line above the composer', () => {
     expect(seat.textContent).toBe('正在等待空闲的 Claude 进程（8/8）')
     render(projection([]))
     expect(seat.textContent).toBe('')
+  })
+
+  it('blurs what lies behind its fill, which a theme can make translucent', () => {
+    expect(workingDock.background).toContain('--dsw-specific-menu')
+    expect(workingDock.backdropFilter).toBe('var(--dsw-menu-backdrop-filter)')
   })
 
   it('shows only while the owner has scrolled away, and ticks once a second', async () => {

@@ -1098,7 +1098,10 @@ export const workingDock: CSSProperties = {
   margin: '0 auto',
   boxSizing: 'border-box',
   borderRadius: 999,
+  // A theme can make this fill translucent; the filter keeps the text behind
+  // the line unreadable, as on the Host's own panels.
   background: 'var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1))',
+  backdropFilter: 'var(--dsw-menu-backdrop-filter)',
   boxShadow: 'var(--dsw-elevation-panel)',
   display: 'flex',
   alignItems: 'center',
