@@ -646,12 +646,26 @@ declare const en: {
 };
 type ClaudeCodeSettingsKey = keyof typeof en;
 //#endregion
+//#region src/client/ClaudeSelectionActions.d.ts
+/** What the Host's selection bar hands to an action in it. */
+interface SelectionActionOwnerProps {
+  readText: () => string | null;
+  clearSelection: () => void;
+  dismiss: () => void;
+}
+//#endregion
 //#region src/client/index.d.ts
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     'shell.overlay': {
       kind: 'list';
       scope: 'root';
+    };
+    /** Declared by the Host's message quotes: more actions in its selection bar. */
+    'conversation.chat.selection-actions': {
+      kind: 'list';
+      scope: 'session';
+      owner: SelectionActionOwnerProps;
     };
   }
 }
