@@ -49,7 +49,7 @@ export function workingState(activities: readonly ClaudeActivityEvent[]): Workin
         phase = { kind: 'waiting-tasks' }
       } else if (activity.phase === 'updated' || activity.phase === 'started') {
         // Any other progress status, such as the report after the tasks.
-        phase = { kind: 'working' }
+        phase = [...open.values()][0] ?? { kind: 'working' }
       }
       continue
     }
@@ -58,6 +58,8 @@ export function workingState(activities: readonly ClaudeActivityEvent[]): Workin
       if (next?.kind === 'tool') open.set(activity.toolUseId, next)
       else open.delete(activity.toolUseId)
     }
+    // A refused call can stay without a result.
+    if (activity.kind === 'permission' && activity.phase === 'denied' && activity.toolUseId !== undefined) open.delete(activity.toolUseId)
     // An answered permission question and the result of one of several calls
     // both leave a call that still runs.
     if (next !== undefined) phase = next.kind === 'working' && activity.kind !== 'thinking' ? [...open.values()][0] ?? next : next

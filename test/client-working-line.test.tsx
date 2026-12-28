@@ -36,9 +36,13 @@ describe('working state of the latest turn', () => {
     const bash = { kind: 'tool', name: 'Bash', since: 10_000 }
     expect(workingState([started(2), a, asked])?.phase).toEqual({ kind: 'waiting-you' })
     expect(workingState([started(2), a, asked, allowed])?.phase).toEqual(bash)
+    expect(workingState([started(2), a, at(2, { kind: 'status', phase: 'updated', title: 'Claude Code reports progress' })])?.phase).toEqual(bash)
+    const denied = at(2, { kind: 'permission', phase: 'denied', toolUseId: 'a' })
     const b = at(2, { kind: 'tool-call', phase: 'started', toolName: 'Read', toolUseId: 'b', at: 12_000 })
     const read = at(2, { kind: 'tool-result', phase: 'completed', toolUseId: 'b' })
     expect(workingState([started(2), a, b, read])?.phase).toEqual(bash)
+    expect(workingState([started(2), a, denied])?.phase).toEqual({ kind: 'working' })
+    expect(workingState([started(2), a, denied, b, read])?.phase).toEqual({ kind: 'working' })
     expect(workingState([started(2), a, b, read, at(2, { kind: 'tool-result', phase: 'completed', toolUseId: 'a' })])?.phase).toEqual({ kind: 'working' })
   })
 
