@@ -279,6 +279,14 @@ describe('Claude sidecar repository', () => {
     expect(current.activities).toHaveLength(1)
   })
 
+  it('imports legacy rows in canonical order, one for each place, beside a row it already holds', async () => {
+    const store = await repository()
+    await store.appendActivity('session', { turn: 1, step: 1, ordinal: 0, kind: 'status', title: 'kept' })
+    const row = (turn: number, title: string) => ({ type: 'claude-code/activity', data: { turn, step: 1, ordinal: 0, kind: 'status', title } })
+    const next = await store.importLegacy('session', [row(3, 'third'), row(2, 'first'), row(2, 'second')] as never)
+    expect(next.activities.map(({ title }) => title)).toEqual(['kept', 'second', 'third'])
+  })
+
   // A new Claude process starts with an empty board; the Workflow cards of
   // an earlier process read their run from the stored one.
   it('carries settled Workflow runs over when a new board is written, and tells readers', async () => {

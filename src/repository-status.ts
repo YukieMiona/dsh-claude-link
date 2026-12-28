@@ -704,14 +704,17 @@ export class RepositoryStatusService {
   }
 
   /** The repository holding `directory`, or undefined outside any. A root
-   *  does not move, so a settled answer is kept while the directory exists;
-   *  a probe that could not run is not an answer and is asked again.
+   *  does not move, so a settled answer is kept while that root exists: the
+   *  removal of a directory is itself uncommitted work of its repository.
+   *  A probe that could not run is not an answer and is asked again.
    *
    *  A directory that is gone starts no process. A long session names dozens of
    *  removed worktrees, every sweep asks for each of them, and starting a
    *  process holds the Host's thread even when Git cannot run there. */
   async rootOf(directory: string): Promise<string | undefined> {
     if (!await this.#isDirectory(directory)) {
+      const root = await this.#roots.get(directory)
+      if (root !== undefined && await this.#isDirectory(root)) return root
       this.#roots.delete(directory)
       return undefined
     }

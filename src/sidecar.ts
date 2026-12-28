@@ -889,7 +889,8 @@ export class ClaudeSidecarRepository {
     const importedTasks = latestClaudeTasks(events)
     return this.#update(sessionId, current => ({
       ...current,
-      activities: mergeActivities(importedActivities, current.activities),
+      // The log can hold a row twice and out of order; the merge expects neither.
+      activities: mergeActivities(mergeActivities([], importedActivities), current.activities),
       ...(current.binding !== undefined || importedBinding === undefined ? {} : { binding: normalizeBinding(importedBinding) }),
       ...(current.tasks !== undefined || importedTasks === undefined ? {} : { tasks: normalizeTasksEvent(importedTasks.tasks) }),
     }), true, { kind: 'sync' })

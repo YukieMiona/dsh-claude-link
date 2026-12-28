@@ -451,6 +451,18 @@ describe('repository root lookup', () => {
     await expect(service.rootOf('/repo/src')).resolves.toBe(resolve('/repo'))
   })
 
+  it('keeps the root of a directory that was removed from a repository that is still there', async () => {
+    const fake = runtime([{ stdout: '/repo\n' }])
+    const there = new Set(['/repo/src', resolve('/repo')])
+    const service = new RepositoryStatusService(fake, 60_000, async path => there.has(path))
+    await expect(service.rootOf('/repo/src')).resolves.toBe(resolve('/repo'))
+    there.delete('/repo/src')
+    await expect(service.rootOf('/repo/src')).resolves.toBe(resolve('/repo'))
+    there.clear()
+    await expect(service.rootOf('/repo/src')).resolves.toBeUndefined()
+    expect(fake.spawn).toHaveBeenCalledTimes(1)
+  })
+
   it('starts no process for a directory that is gone, and asks again once it is back', async () => {
     const fake = runtime([{ stdout: '/repo\n' }, { stdout: '/repo\n' }])
     const there = new Set(['/repo/src'])
