@@ -79,6 +79,15 @@ describe('touched file paths', () => {
     expect(touchedFilePaths([{ turn: 1, step: 1, ordinal: 1, kind: 'tool-call', toolName: 'Write', detail: cut }])).toEqual(['/repo/"quoted"/x.ts'])
     expect(touchedFilePaths([{ turn: 1, step: 1, ordinal: 1, kind: 'tool-call', toolName: 'Write', detail: '{"content":"…","file_pa' }])).toEqual([])
   })
+
+  it('reads a row once, however often the same conversation is swept', () => {
+    let reads = 0
+    const row = { turn: 1, step: 1, ordinal: 1, kind: 'tool-call' as const, toolName: 'Write', get detail() { reads += 1; return '{"file_path":"/a/x.ts"}' } }
+    expect(touchedFilePaths([row])).toEqual(['/a/x.ts'])
+    const first = reads
+    expect(touchedFilePaths([row, { turn: 1, step: 1, ordinal: 2, kind: 'tool-call', toolName: 'Write', detail: '{"file_path":"/b/y.ts"}' }])).toEqual(['/a/x.ts', '/b/y.ts'])
+    expect(reads).toBe(first)
+  })
 })
 
 describe('touched repository roots', () => {

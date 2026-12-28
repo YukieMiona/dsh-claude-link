@@ -430,7 +430,7 @@ describe('repository root lookup', () => {
       { stdout: '/repo\n' },
       { stdout: '', exitCode: 128 },
     ])
-    const service = new RepositoryStatusService(fake, 60_000)
+    const service = new RepositoryStatusService(fake, 60_000, async () => true)
     // git prints the toplevel in its own form (forward slashes on Windows
     // too); the answer is the platform's resolved path, so it compares equal
     // to the session cwd the Host hands over.
@@ -446,9 +446,25 @@ describe('repository root lookup', () => {
     const spawn = vi.fn()
       .mockImplementationOnce(() => { throw new Error('spawn failed') })
       .mockImplementationOnce(() => handle('/repo\n'))
-    const service = new RepositoryStatusService({ spawn, resolveExecutable: async (name: string) => `/bin/${name}` }, 60_000)
+    const service = new RepositoryStatusService({ spawn, resolveExecutable: async (name: string) => `/bin/${name}` }, 60_000, async () => true)
     await expect(service.rootOf('/repo/src')).resolves.toBeUndefined()
     await expect(service.rootOf('/repo/src')).resolves.toBe(resolve('/repo'))
+  })
+
+  it('starts no process for a directory that is gone, and asks again once it is back', async () => {
+    const fake = runtime([{ stdout: '/repo\n' }, { stdout: '/repo\n' }])
+    const there = new Set(['/repo/src'])
+    const service = new RepositoryStatusService(fake, 60_000, async path => there.has(path))
+    await expect(service.rootOf('/repo/gone')).resolves.toBeUndefined()
+    await expect(service.rootOf('/repo/gone')).resolves.toBeUndefined()
+    expect(fake.spawn).not.toHaveBeenCalled()
+    await expect(service.rootOf('/repo/src')).resolves.toBe(resolve('/repo'))
+    there.clear()
+    await expect(service.rootOf('/repo/src')).resolves.toBeUndefined()
+    expect(fake.spawn).toHaveBeenCalledTimes(1)
+    there.add('/repo/src')
+    await expect(service.rootOf('/repo/src')).resolves.toBe(resolve('/repo'))
+    expect(fake.spawn).toHaveBeenCalledTimes(2)
   })
 })
 
