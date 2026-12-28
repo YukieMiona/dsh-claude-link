@@ -6,10 +6,9 @@
  *  repository read keyed off the session's own cwd. The file tools' arguments
  *  are already on the activity log, so the extra roots are derived from there
  *  rather than tracked as new state. */
-import { stat } from 'node:fs/promises'
 import { dirname, isAbsolute } from 'node:path'
 import type { ClaudeActivityEvent } from './events.ts'
-import type { RepositoryStatus } from './repository-status.ts'
+import { isDirectory, type RepositoryStatus } from './repository-status.ts'
 
 const FILE_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit'])
 /** The activity detail is a redacted JSON string that may be cut short, so
@@ -78,39 +77,50 @@ function unescaped(escaped: string): string | undefined {
 export function touchedFilePaths(activities: readonly ClaudeActivityEvent[]): readonly string[] {
   const paths = new Set<string>()
   for (const activity of activities) {
-    if ((activity.kind !== 'tool-call' && activity.kind !== 'subagent')
-      || activity.toolName === undefined || activity.detail === undefined) continue
-    if (FILE_TOOLS.has(activity.toolName)) {
-      const escaped = PATH_KEY.exec(activity.detail)?.[1]
-      const path = escaped === undefined ? undefined : unescaped(escaped)
-      if (path !== undefined && isAbsolute(path)) paths.add(path)
-    } else if (activity.toolName === 'Bash') {
-      const escaped = COMMAND_KEY.exec(activity.detail)?.[1]
-      const command = escaped === undefined ? undefined : unescaped(escaped)
-      if (command === undefined) continue
-      // Same length, so the offsets below still line up with the command.
-      const shell = command.replace(QUOTED, text => ' '.repeat(text.length))
-      const found: { index: number; path: string }[] = []
-      const pathOf = (match: RegExpMatchArray) => ({ index: (match.index ?? 0) + match[0].length - (match[1]?.length ?? 0), path: match[1] ?? '' })
-      const gone = GO_CONTEXTS.flatMap(context => [...command.matchAll(context)].map(pathOf)).sort((left, right) => left.index - right.index)
-      const leaves = [...shell.matchAll(LEAVES)].map(match => match.index + match[0].length)
-      for (const go of gone) {
-        const from = go.index + go.path.length
-        const stretch = shell.slice(from, leaves.find(index => index > from))
-        if (MUTATES.test(stretch)) found.push(go)
-      }
-      for (const context of WRITE_CONTEXTS) {
-        for (const match of command.matchAll(context)) {
-          const written = pathOf(match)
-          if (written.path !== '' && !written.path.startsWith('/dev/')) found.push(written)
-        }
-      }
-      // In the order the command names them, whichever form named them.
-      found.sort((left, right) => left.index - right.index)
-      for (const { path } of found.slice(0, MAX_PATHS_PER_COMMAND)) paths.add(path)
-    }
+    let touched = touchedBy.get(activity)
+    if (touched === undefined) touchedBy.set(activity, touched = pathsTouchedBy(activity))
+    for (const path of touched) paths.add(path)
   }
   return [...paths]
+}
+
+/** The paths of each row. A row is never changed in place, and a sweep reads
+ *  thousands of the same rows every few seconds. */
+const touchedBy = new WeakMap<ClaudeActivityEvent, readonly string[]>()
+
+function pathsTouchedBy(activity: ClaudeActivityEvent): readonly string[] {
+  if ((activity.kind !== 'tool-call' && activity.kind !== 'subagent')
+    || activity.toolName === undefined || activity.detail === undefined) return []
+  if (FILE_TOOLS.has(activity.toolName)) {
+    const escaped = PATH_KEY.exec(activity.detail)?.[1]
+    const path = escaped === undefined ? undefined : unescaped(escaped)
+    return path !== undefined && isAbsolute(path) ? [path] : []
+  } else if (activity.toolName === 'Bash') {
+    const escaped = COMMAND_KEY.exec(activity.detail)?.[1]
+    const command = escaped === undefined ? undefined : unescaped(escaped)
+    if (command === undefined) return []
+    // Same length, so the offsets below still line up with the command.
+    const shell = command.replace(QUOTED, text => ' '.repeat(text.length))
+    const found: { index: number; path: string }[] = []
+    const pathOf = (match: RegExpMatchArray) => ({ index: (match.index ?? 0) + match[0].length - (match[1]?.length ?? 0), path: match[1] ?? '' })
+    const gone = GO_CONTEXTS.flatMap(context => [...command.matchAll(context)].map(pathOf)).sort((left, right) => left.index - right.index)
+    const leaves = [...shell.matchAll(LEAVES)].map(match => match.index + match[0].length)
+    for (const go of gone) {
+      const from = go.index + go.path.length
+      const stretch = shell.slice(from, leaves.find(index => index > from))
+      if (MUTATES.test(stretch)) found.push(go)
+    }
+    for (const context of WRITE_CONTEXTS) {
+      for (const match of command.matchAll(context)) {
+        const written = pathOf(match)
+        if (written.path !== '' && !written.path.startsWith('/dev/')) found.push(written)
+      }
+    }
+    // In the order the command names them, whichever form named them.
+    found.sort((left, right) => left.index - right.index)
+    return found.slice(0, MAX_PATHS_PER_COMMAND).map(({ path }) => path)
+  }
+  return []
 }
 
 /** Every absolute path a Bash command changed into, written there or not.
@@ -189,14 +199,6 @@ export function touchedPullRequests(activities: readonly ClaudeActivityEvent[], 
     }
   }
   return [...found.values()]
-}
-
-async function isDirectory(path: string): Promise<boolean> {
-  try {
-    return (await stat(path)).isDirectory()
-  } catch {
-    return false
-  }
 }
 
 /** Repository roots behind the touched paths, minus the session's own, in

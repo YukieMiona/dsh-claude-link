@@ -543,6 +543,14 @@ export class RepositoryFileError extends Error {
   }
 }
 
+export async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 export class RepositoryStatusService {
   readonly #runtime: RepositoryRuntime
   readonly #cacheTtlMs: number
@@ -562,8 +570,11 @@ export class RepositoryStatusService {
   readonly #gh: () => Promise<string | undefined>
   readonly #roots = new Map<string, Promise<string | undefined>>()
 
-  constructor(runtime: RepositoryRuntime, cacheTtlMs = CACHE_TTL_MS) {
+  readonly #isDirectory: (path: string) => Promise<boolean>
+
+  constructor(runtime: RepositoryRuntime, cacheTtlMs = CACHE_TTL_MS, directory: (path: string) => Promise<boolean> = isDirectory) {
     this.#runtime = runtime
+    this.#isDirectory = directory
     this.#cacheTtlMs = cacheTtlMs
     this.#git = memoizeExecutable(signal => runtime.resolveExecutable('git', toolPathEnv(), signal), GIT_TIMEOUT_MS)
     const gh = memoizeExecutable(signal => runtime.resolveExecutable('gh', toolPathEnv(), signal), GIT_TIMEOUT_MS)
@@ -700,9 +711,20 @@ export class RepositoryStatusService {
   }
 
   /** The repository holding `directory`, or undefined outside any. A root
-   *  does not move, so a settled answer is kept for the service's lifetime;
-   *  a probe that could not run is not an answer and is asked again. */
-  rootOf(directory: string): Promise<string | undefined> {
+   *  does not move, so a settled answer is kept while that root exists: the
+   *  removal of a directory is itself uncommitted work of its repository.
+   *  A probe that could not run is not an answer and is asked again.
+   *
+   *  A directory that is gone starts no process. A long session names dozens of
+   *  removed worktrees, every sweep asks for each of them, and starting a
+   *  process holds the Host's thread even when Git cannot run there. */
+  async rootOf(directory: string): Promise<string | undefined> {
+    if (!await this.#isDirectory(directory)) {
+      const root = await this.#roots.get(directory)
+      if (root !== undefined && await this.#isDirectory(root)) return root
+      this.#roots.delete(directory)
+      return undefined
+    }
     const known = this.#roots.get(directory)
     if (known !== undefined) return known
     const value = (async () => {

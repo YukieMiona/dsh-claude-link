@@ -45,8 +45,11 @@ const MAX_ACTIVITIES = 10_000
  *  path does not rebuild the window on every row once the cap is reached. */
 const TRIMMED_ACTIVITIES = 9_000
 /** Trailing window that coalesces per-token transcript persistence into one
- *  atomic disk write; live subscribers are notified synchronously regardless. */
-const TEXT_FLUSH_MS = 150
+ *  atomic disk write; live subscribers are notified synchronously regardless.
+ *  A write of a long session reads and checks its whole history file, tens of
+ *  milliseconds of processor time, so the window is as long as the spec allows:
+ *  a crash loses less than a second of prose. */
+const TEXT_FLUSH_MS = 800
 /** A suggestion is one short prompt; anything longer is not worth ghosting. */
 const MAX_PROMPT_SUGGESTION_CHARS = 1_000
 /** Only messages after the last answer are ever looked up, so the newest ids
@@ -313,16 +316,20 @@ function mergeActivities(
   // every later activity comes through.
   const appended = additions.length === 1 ? additions[0] : undefined
   if (appended !== undefined && isProgressActivity(appended)) return existing as ClaudeActivityEvent[]
-  // Appending one activity is the hot path: it runs once per SDK message inside
-  // the streaming pump. `existing` is kept in canonical order (parse sorts, and
-  // every branch below sorts), so an addition whose key sorts after the last
-  // retained one is appended directly instead of rebuilding a Map and sorting
-  // the whole window.
-  const last = existing[existing.length - 1]
-  if (appended !== undefined && (last === undefined || compareActivity(last, appended) < 0)) {
-    return existing.length < MAX_ACTIVITIES
-      ? [...existing, appended]
-      : trimActivities([...existing, appended])
+  // One activity is the hot path: a new row for each SDK message, and the text
+  // row again for each flush while it grows. `existing` is kept in canonical
+  // order (parse sorts, and every branch below keeps it), so the place of the
+  // addition is found from the end instead of rebuilding a Map and sorting the
+  // whole window.
+  if (appended !== undefined) {
+    let place = existing.length
+    let order = -1
+    while (place > 0 && (order = compareActivity(existing[place - 1] as ClaudeActivityEvent, appended)) > 0) place -= 1
+    const next = [...existing]
+    // Equal order is an equal key: the row is replaced.
+    if (place > 0 && order === 0) next[place - 1] = appended
+    else next.splice(place, 0, appended)
+    return next.length <= MAX_ACTIVITIES ? next : trimActivities(next)
   }
   const merged = new Map(existing.map(item => [activityKey(item), item]))
   for (const item of additions) {
@@ -882,7 +889,8 @@ export class ClaudeSidecarRepository {
     const importedTasks = latestClaudeTasks(events)
     return this.#update(sessionId, current => ({
       ...current,
-      activities: mergeActivities(importedActivities, current.activities),
+      // The log can hold a row twice and out of order; the merge expects neither.
+      activities: mergeActivities(mergeActivities([], importedActivities), current.activities),
       ...(current.binding !== undefined || importedBinding === undefined ? {} : { binding: normalizeBinding(importedBinding) }),
       ...(current.tasks !== undefined || importedTasks === undefined ? {} : { tasks: normalizeTasksEvent(importedTasks.tasks) }),
     }), true, { kind: 'sync' })

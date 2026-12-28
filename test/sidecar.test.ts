@@ -279,6 +279,14 @@ describe('Claude sidecar repository', () => {
     expect(current.activities).toHaveLength(1)
   })
 
+  it('imports legacy rows in canonical order, one for each place, beside a row it already holds', async () => {
+    const store = await repository()
+    await store.appendActivity('session', { turn: 1, step: 1, ordinal: 0, kind: 'status', title: 'kept' })
+    const row = (turn: number, title: string) => ({ type: 'claude-code/activity', data: { turn, step: 1, ordinal: 0, kind: 'status', title } })
+    const next = await store.importLegacy('session', [row(3, 'third'), row(2, 'first'), row(2, 'second')] as never)
+    expect(next.activities.map(({ title }) => title)).toEqual(['kept', 'second', 'third'])
+  })
+
   // A new Claude process starts with an empty board; the Workflow cards of
   // an earlier process read their run from the stored one.
   it('carries settled Workflow runs over when a new board is written, and tells readers', async () => {
@@ -295,6 +303,23 @@ describe('Claude sidecar repository', () => {
     expect(next.tasks?.tasks.map(task => task.taskId)).toEqual(['wf-done', 'agent'])
     expect(next.tasks?.tasks[0]?.result).toBe('ok')
     expect(JSON.stringify(deltas.at(-1))).toContain('"wf-done"')
+  })
+
+  it('keeps one row per place in canonical order, whatever order the rows arrive in', async () => {
+    const store = await repository()
+    const want = new Map<string, { turn: number; step: number; ordinal: number; title: string }>()
+    // A fixed sequence: late rows, rows between others, and rows written again.
+    for (let index = 0, seed = 7; index < 120; index += 1) {
+      seed = (seed * 48_271) % 2_147_483_647
+      const row = { turn: 1 + seed % 3, step: 1 + (seed >> 4) % 2, ordinal: (seed >> 8) % 12, title: `row ${index}` }
+      want.set(`${row.turn}:${row.step}:${row.ordinal}`, row)
+      await store.appendActivity('session', { kind: 'status', phase: 'updated', ...row })
+    }
+    const sorted = [...want.values()].sort((left, right) => left.turn - right.turn || left.step - right.step || left.ordinal - right.ordinal)
+    expect(sorted.length).toBeLessThan(120)
+    const rows = ({ activities }: { activities: readonly { turn: number; step: number; ordinal: number; title?: string }[] }) => activities.map(({ turn, step, ordinal, title }) => ({ turn, step, ordinal, title }))
+    expect(rows(await store.read('session'))).toEqual(sorted)
+    expect(rows(await new ClaudeSidecarRepository({ root: store.root }).read('session'))).toEqual(sorted)
   })
 
   it('streams transcript appends to subscribers before any disk write', async () => {
@@ -326,7 +351,7 @@ describe('Claude sidecar repository', () => {
       const store = await repository()
       store.appendTranscriptText('session', { turn: 1, step: 1, ordinal: 0, text: 'streaming' })
       await expect(readdir(store.root)).resolves.toHaveLength(0)
-      await vi.advanceTimersByTimeAsync(150)
+      await vi.advanceTimersByTimeAsync(999)
       await store.read('session')
       await expect(readdir(store.root)).resolves.toHaveLength(1)
     } finally {
