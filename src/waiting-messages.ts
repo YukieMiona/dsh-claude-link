@@ -3,7 +3,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { QUEUE_DELETE_RECORD_TYPE } from './constants.ts'
-import { isAutoResumeMessage, isPeerTurnMessage, isSessionMessage } from './prompt-sources.ts'
+import { isAutoResumeMessage, isPeerTurnMessage } from './prompt-sources.ts'
+import { isSessionMessage } from './relay-source.ts'
 import { SUPERVISOR_TURN_LABELS } from './turn-labels.ts'
 
 /** DSH ends its process this long after the stop signal

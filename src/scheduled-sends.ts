@@ -3,10 +3,12 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { CLAUDE_SCHEDULED_SEND_PATH } from './constants.ts'
 import { registerPluginRoute, type PluginRouteIo } from './http.ts'
-import { CLAUDE_NOTICE_SOURCE, sessionMessageSource } from './prompt-sources.ts'
+import { CLAUDE_NOTICE_SOURCE } from './prompt-sources.ts'
+import { sessionMessageSource } from './relay-source.ts'
 
 /** A message the user asked to have sent to a session later.
  *
@@ -60,6 +62,16 @@ const MAX_SESSION_ID_CHARS = 1_024
 export function scheduledSendMessage(text: string, automatic: boolean, from?: string): UserMessage {
   const source = from !== undefined ? sessionMessageSource(from) : { kind: automatic ? CLAUDE_NOTICE_SOURCE : 'user' }
   return { id: randomUUID(), role: 'user', source, content: [{ type: 'text', text }] } as unknown as UserMessage
+}
+
+/** Put a send into a loaded session. A message of another session's agent joins
+ *  the turn that runs, as the Host's own agent messages do. Each other send
+ *  opens a turn or waits for one: only then the Host prepares the worktree,
+ *  and what the owner left in the queue goes first. */
+export function deliverScheduledSend(agent: Pick<Agent, 'followup' | 'steer' | 'status'>, text: string, automatic: boolean, from?: string): void {
+  const message = scheduledSendMessage(text, automatic, from)
+  if (from !== undefined && agent.status === 'running') agent.steer(message)
+  else agent.followup(message)
 }
 
 export type ScheduledSendDelivery = 'sent' | 'unavailable'

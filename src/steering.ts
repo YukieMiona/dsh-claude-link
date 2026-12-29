@@ -4,7 +4,15 @@ import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import { resolveDirectUserPrompt, resolveInputs } from './adapter.ts'
 import { isNoticeMessage, isPromptMessage } from './prompt-sources.ts'
+import { isSessionMessage, relayText } from './relay-source.ts'
 import type { ClaudeSupervisor } from './supervisor.ts'
+
+/** Mark only the logged copy. A relay returned to the inbox can still open a turn. */
+function steeredMessage(message: UserMessage): UserMessage {
+  if (!isSessionMessage(message)) return message
+  const source = { ...message.source, steered: true }
+  return { ...message, source }
+}
 
 /** What this bridge needs from the supervisor: the entry point that reaches the
  *  process running the turn. */
@@ -43,7 +51,7 @@ export function mountClaudeSteering(
   attachments: AttachmentStore,
   /** Whether DSH draws this session itself; the plugin transcript is not drawn
    *  then, so the steered message needs a node on DSH’s own surface. */
-  nativeRenderer: () => Promise<boolean> | boolean,
+  nativeRenderer: (sessionId: string) => Promise<boolean> | boolean,
   onError: (message: string) => void,
 ): () => void {
   /** Put the steered message on DSH's own surface — for the renderer that has
@@ -56,8 +64,8 @@ export function mountClaudeSteering(
    *  the calls that Claude wrote before it read the message. */
   const record = async (agent: Agent, message: UserMessage): Promise<void> => {
     try {
-      if (!await nativeRenderer()) return
-      agent.session.append('user/message', message, { surfaceOp: 'append' })
+      if (!await nativeRenderer(agent.id as string)) return
+      agent.session.append('user/message', steeredMessage(message), { surfaceOp: 'append' })
     } catch (error) {
       onError(`dsh-claude: steered message was delivered but not recorded for ${agent.id as string}: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -94,7 +102,10 @@ export function mountClaudeSteering(
       // The same builder an ordinary send uses, so image limits and the wording
       // a file arrives with cannot drift between a steered message and a turn.
       const prompt = await resolveDirectUserPrompt([message], attachments as SteeringAttachments)
-      const outcome = supervisor.deliverSteering(sessionId, prompt, [message.id as string], isNoticeMessage(message))
+      // The transcript needs the original text, never the model-facing notice envelope.
+      const text = relayText(message)
+      const notice = text === undefined ? isNoticeMessage(message) : { relayText: text }
+      const outcome = supervisor.deliverSteering(sessionId, prompt, [message.id as string], notice)
       if (outcome === 'next-turn') {
         agent.inbox.append('next-turn', message)
         return
@@ -288,17 +299,25 @@ export function mountLateStepInputs(
     if (decision.kind !== 'enter') return decision
     const { agent } = event
     const sessionId = agent.id as string
-    if (!target.holdsSteps(agent)) return decision
+    if (!target.holdsSteps(agent)) {
+      // Claude's turn ended, but the Host's goes on for input that came late.
+      // Step 1 opens a turn: the Host draws a relay there as its trigger.
+      return event.step <= 1 ? decision : { ...decision, messages: decision.messages.map(steeredMessage) }
+    }
     const prompts = event.messages.filter(message => isPromptMessage(message) && !target.wasSteered(sessionId, message.id as string))
     // The same split as the steering bridge: a sentinel wakeup waits for the
     // next turn even while Claude can take input.
     const joining = prompts.filter(joinsRunningTurn)
     /** The step without the input queued for the next turn. */
     const without = (waiting: readonly UserMessage[]) => {
-      if (waiting.length === 0) return decision
-      leave(agent, waiting, event.step <= 1)
+      const relays = new Set(joining.filter(isSessionMessage).map(message => message.id))
+      if (waiting.length === 0 && relays.size === 0) return decision
+      if (waiting.length > 0) leave(agent, waiting, event.step <= 1)
       const moved = new Set(waiting.map(message => message.id))
-      return { ...decision, messages: decision.messages.filter(message => !moved.has(message.id)) }
+      // The driver logs late input itself. Keep the original position in the batch.
+      const messages = decision.messages.filter(message => !moved.has(message.id))
+        .map(message => relays.has(message.id) ? steeredMessage(message) : message)
+      return { ...decision, messages }
     }
     if (event.step <= 1) {
       // Step 1 opens a turn, and its input is that turn's prompt. Steps still

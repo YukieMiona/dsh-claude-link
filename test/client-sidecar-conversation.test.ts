@@ -15,12 +15,14 @@ import {
   claudeActivityStepDefinition,
   claudeCompactionDefinition,
   claudeProseDefinition,
+  claudeRelayDefinition,
   claudeTurnDefinition,
   selectClaudeTurn,
   transcriptItemsForStep,
 } from '../src/client/conversation-sidecar.ts'
 import {
   ClaudeActivityNode,
+  ClaudeRelayNode,
   ClaudeCompactionDivider,
   ClaudeTranscriptToolGroup,
   ClaudeTranscriptToolItem,
@@ -61,7 +63,8 @@ const userTestDefinition: ConversationNodeDefinition<{ readonly seq: number }> =
   kind: 'test-user',
   target: 'chat',
   match(event) {
-    if (event.type !== 'user/message' || event.data.source.kind !== 'user') return null
+    // Compete for all user inputs as the Host does, including agent notices.
+    if (event.type !== 'user/message') return null
     return { id: String(event.data.id), role: 'start' }
   },
   start(_context, match) {
@@ -158,7 +161,7 @@ async function conversationAssembler(): Promise<InstanceType<typeof Conversation
   }
   const assembler = new Assembler(
     {
-      entries: () => [claudeTurnDefinition, claudeActivityStepDefinition, claudeProseDefinition, claudeCompactionDefinition(() => 'not compacted'), compactionDefinition, userTestDefinition, assistantTestDefinition],
+      entries: () => [claudeTurnDefinition, claudeActivityStepDefinition, claudeProseDefinition, claudeCompactionDefinition(() => 'not compacted'), compactionDefinition, userTestDefinition, claudeRelayDefinition, assistantTestDefinition],
       fallbackEntry: () => undefined,
     },
     { entries: () => [timelineView, chatView] },
@@ -178,6 +181,50 @@ async function projectConversation(events: readonly unknown[]): Promise<TestProj
     chat: assembler.snapshot('chat') as readonly ChatConversationViewNode[],
   }
 }
+
+describe('relays in a running turn', () => {
+  const source = { kind: 'agent-message', form: 'relay', senderSessionId: 'session-fern', sentWith: 'message-session' }
+  const message = (seq: number, text: string, origin: object) => ({
+    type: 'user/message', seq, time: seq, surfaceOp: 'append',
+    data: { role: 'user', id: `message-${seq}`, source: origin, content: [{ type: 'text', text }] },
+  })
+
+  it('shows one peer row per relay in order, outside tools, live and after reload', async () => {
+    const assembler = await conversationAssembler()
+    const start = [
+      { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+      { type: 'step/start', seq: 2, time: 2, data: { turn: 1, step: 1 } },
+    ]
+    const inputs = [
+      message(3, 'First sample.', { ...source, steered: true }),
+      message(4, 'My question.', { kind: 'user' }),
+      message(5, 'Second sample.', { ...source, steered: true }),
+    ]
+    assembler.replaceWindow(start.map(event => ({ event, view: undefined })) as never, false)
+    for (const event of inputs) assembler.append({ event, view: undefined } as never)
+    assembler.flush()
+    const reload = await projectConversation([...start, ...inputs, { type: 'step/end', seq: 6, time: 6, data: { turn: 1, step: 1 } }])
+    for (const chat of [assembler.snapshot('chat') as ChatConversationViewNode[], reload.chat]) {
+      const rows = chat.filter(node => node.kind !== 'claude-activity-step')
+      expect(rows).toMatchObject([
+        { kind: 'claude-relay', anchorSeq: 3, groupTree: 'input', data: { text: 'First sample.' } },
+        { kind: 'test-user', anchorSeq: 4 },
+        { kind: 'claude-relay', anchorSeq: 5, groupTree: 'input', data: { text: 'Second sample.' } },
+      ])
+      const markup = renderToStaticMarkup(createElement(ClaudeRelayNode, { node: rows[0] as never, t: key => key }))
+      expect(markup).toContain('peerMessage')
+      expect(markup.split('First sample.')).toHaveLength(2)
+      expect(markup).not.toContain('dsh-notice')
+    }
+  })
+
+  it('leaves idle messages, unrelated notices and replaced inputs to the Host', () => {
+    const idle = message(3, 'A new turn.', source)
+    expect(claudeRelayDefinition.match(idle as never)).toBeNull()
+    expect(claudeRelayDefinition.match(message(4, 'Other notice.', { ...source, sentWith: undefined, steered: true }) as never)).toBeNull()
+    expect(claudeRelayDefinition.match({ ...message(5, 'Replaced.', { ...source, steered: true }), surfaceOp: 'replace' } as never)).toBeNull()
+  })
+})
 
 describe('Claude compaction rows', () => {
   const step = { turn: 1, step: 1 }
