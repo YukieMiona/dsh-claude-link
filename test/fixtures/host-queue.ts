@@ -160,7 +160,9 @@ export class HostProcess {
 
   #mutate(target: Target, start: number, count: number, inserted: readonly UserMessage[], discard: boolean): UserMessage[] {
     if (count === 0 && inserted.length === 0) return []
-    const pending = new Set([...this.#queues['next-turn'], ...this.#queues['next-step']].map(message => message.id))
+    // A replacement keeps the id of the message that it takes out.
+    const leaving = new Set(this.#queues[target].slice(start, start + count))
+    const pending = new Set([...this.#queues['next-turn'], ...this.#queues['next-step']].filter(message => !leaving.has(message)).map(message => message.id))
     for (const message of inserted) if (pending.has(message.id)) throw new Error(`message "${message.id}" is already pending`)
     const removed = this.#queues[target].splice(start, count, ...inserted)
     this.append('agent/inbox/spliced', {
