@@ -18,9 +18,9 @@ const MAX_SESSION_ID_CHARS = 1_024
 /** Slow-moving metadata refresh and stream heartbeat cadence; deliberately off
  *  the transcript hot path so git/gh latency never delays visible text. */
 const META_REFRESH_MS = 5_000
-/** How often the checkouts of a session at rest are read. A page holds the
- *  sessions the reader pinned too, and each read starts Git for every checkout
- *  that the session ever wrote to. */
+/** A session where nothing happened for this long is at rest, and its checkouts
+ *  are read this often. A page holds the sessions the reader pinned too, and
+ *  each read starts Git for every checkout that the session ever wrote to. */
 const RESTING_REFRESH_MS = 30_000
 /** The multiplexed carrier's path segment. Session ids are `session-<uuid>`,
  *  so this cannot collide with one. */
@@ -498,14 +498,18 @@ export function registerClaudeProjectionRoute(
           void writeSnapshot(sessionId).catch(() => undefined)
       }
     }))
-    const probed = new Map<string, { at: number; seq: number; actions: number }>()
-    /** Notes the read before it starts: what arrives during it is due next time. */
+    const probed = new Map<string, { at: number; changedAt: number; seq: number; actions: number }>()
+    /** One read right after a change is not enough: it can get a cached answer,
+     *  and an action can go on after it has told of itself. */
     const checkoutsDue = (sessionId: string): boolean => {
       const last = probed.get(sessionId)
-      const now = { at: Date.now(), seq: sidecar.sequence(sessionId), actions: pace.actions() }
-      if (last !== undefined && !pace.running(sessionId) && last.seq === now.seq && last.actions === now.actions
-        && now.at - last.at < RESTING_REFRESH_MS) return false
-      probed.set(sessionId, now)
+      const at = Date.now()
+      const seq = sidecar.sequence(sessionId)
+      const actions = pace.actions()
+      const changed = last === undefined || pace.running(sessionId) || last.seq !== seq || last.actions !== actions
+      const changedAt = changed ? at : last.changedAt
+      if (!changed && at - changedAt >= RESTING_REFRESH_MS && at - last.at < RESTING_REFRESH_MS && lastProbed.has(sessionId)) return false
+      probed.set(sessionId, { at, changedAt, seq, actions })
       return true
     }
     const refreshMeta = async (sessionId: string, sweep = false): Promise<void> => {
