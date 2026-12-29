@@ -268,6 +268,35 @@ describe('a message sent just before the person stops the turn', () => {
     }
   })
 
+  it('takes an edit, and a message the Host gives back, for no send', async () => {
+    const edited = running()
+    const beta = pageMessage('beta')
+    edited.agent.followup(beta)
+    edited.now += 60_000
+    edited.agent.inbox.splice('next-turn', 0, 1, [{ ...beta, content: [{ type: 'text', text: 'beta, edited' }] }] as never)
+    edited.endTurn(byUser)
+    const back = running()
+    const alpha = back.log.flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted : [])[0]!
+    back.now += 60_000
+    back.agent.inbox.splice('next-turn', 0, 0, [alpha])
+    back.endTurn(byUser)
+    await settle()
+    expect([edited.agent.status, back.agent.status]).toEqual(['idle', 'idle'])
+  })
+
+  it('opens the next turn for a message that waited for the next step', async () => {
+    const host = running()
+    const beta = pageMessage('beta')
+    host.agent.followup(beta)
+    host.agent.inbox.remove(beta.id)
+    host.agent.inbox.append('next-step', beta)
+    host.now += 1_000
+    host.endTurn(byUser)
+    await settle()
+    expect(host.agent.status).toBe('running')
+    expect(host.agent.inbox.nextStep).toEqual([])
+  })
+
   it('opens nothing for a message that the turn already took', async () => {
     const host = running()
     host.now += 500
