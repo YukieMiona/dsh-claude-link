@@ -129,6 +129,12 @@ export const CLAUDE_PROMPT_NAME_PATH = '/plugins/dsh-claude/prompts/name'
 export const CLAUDE_PROMPT_REFINE_PATH = '/plugins/dsh-claude/prompts/refine'
 
 /** Live only, while the process limit blocks a turn. */
+/** What Claude runs the present turn with. A new choice in the picker waits for the next turn. */
+export interface ClaudeTurnModel {
+  readonly model: string
+  readonly effort?: string
+}
+
 export interface ClaudeProcessWait {
   readonly busy: number
   readonly limit: number

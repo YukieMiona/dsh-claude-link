@@ -231,7 +231,7 @@ export function registerClaudeProjectionRoute(
   /** Read as each line is written, and pushed as it changes: a probe that
    *  started before the answer must not write the older state over it. */
   sideQuestions: Pick<SideQuestionStore, 'get' | 'subscribe'> = { get: () => undefined, subscribe: () => () => undefined },
-  waits?: Pick<ClaudeSupervisor, 'processWait' | 'subscribeProcessWait'>,
+  waits?: Pick<ClaudeSupervisor, 'processWait' | 'subscribeProcessWait'> & Partial<Pick<ClaudeSupervisor, 'turnModel' | 'subscribeTurnModel'>>,
   /** Whether a turn of the session runs, and a count of the actions on
    *  checkouts. Both make the next sweep read the checkouts again. */
   pace: { running: (sessionId: string) => boolean; actions: () => number } = { running: () => true, actions: () => 0 },
@@ -241,7 +241,7 @@ export function registerClaudeProjectionRoute(
   }
 
   // Read at send time. A slow repository probe must not restore a past wait.
-  const waitOf = (sessionId: string) => ({ processWait: waits?.processWait(sessionId) })
+  const waitOf = (sessionId: string) => ({ processWait: waits?.processWait(sessionId), turnModel: waits?.turnModel?.(sessionId) })
 
   const sideQuestionOf = (sessionId: string): { sideQuestion?: SideQuestionView } => {
     const value = sideQuestions.get(sessionId)
@@ -531,10 +531,13 @@ export function registerClaudeProjectionRoute(
     unsubscribes.push(sideQuestions.subscribe(sessionId => {
       if (sessionIds.includes(sessionId)) writeSideQuestion(sessionId)
     }))
-    if (waits !== undefined) unsubscribes.push(waits.subscribeProcessWait(sessionId => {
+    const writeLiveState = (sessionId: string): void => {
       const meta = metas.get(sessionId)
       if (meta !== undefined) writeMeta(sessionId, meta)
-    }))
+    }
+    for (const stop of [waits?.subscribeProcessWait(writeLiveState), waits?.subscribeTurnModel?.(writeLiveState)]) {
+      if (stop !== undefined) unsubscribes.push(stop)
+    }
     // Per-session, in parallel: a wedged repository probe costs its own lane
     // its first paint, not everyone else's.
     for (const sessionId of sessionIds) {

@@ -147,6 +147,8 @@ declare const en: {
   readonly quotaAlertLongSetting: "Weekly windows, % left";
   readonly rowQuotaAlertCustomNote: "Choose Custom as the alert threshold to change this";
   readonly quotaAlertLine: "{window} quota: {percent}% left";
+  readonly nextTurnModel: "New model from the next turn";
+  readonly nextTurnEffort: "New effort from the next turn";
   readonly planUsageOther: "Gateway usage";
   readonly jiraTokenOpen: "Get a token";
   readonly beta: "Beta";

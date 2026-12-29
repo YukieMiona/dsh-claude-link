@@ -437,6 +437,40 @@ describe('Claude sidecar projection route', () => {
     await second.leave()
   })
 
+  it('sends the model of the running turn, and pushes a change of it', async () => {
+    const ctx = context()
+    const sidecar = repository({
+      read: async () => ({ schemaVersion: 1 as const, revision: 0, activities: [] }),
+      subscribe: () => () => undefined,
+    })
+    let turn: { model: string; effort?: string } | undefined = { model: 'opus', effort: 'medium' }
+    let notify: ((id: string) => void) | undefined
+    registerClaudeProjectionRoute(ctx, sidecar, () => true, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, {
+        processWait: () => undefined,
+        subscribeProcessWait: () => () => undefined,
+        turnModel: () => turn,
+        subscribeTurnModel: listener => {
+          notify = listener
+          return () => { notify = undefined }
+        },
+      })
+    const res = response()
+    const pending = ctx.handler(request(multi('session')), res)
+    await settled()
+    try {
+      expect(lines(res).find(line => line.session === 'session')).toMatchObject({ type: 'snapshot', turnModel: turn })
+      turn = undefined
+      notify!('session')
+      expect(lines(res).at(-1)).toMatchObject({ type: 'meta', session: 'session' })
+      expect(lines(res).at(-1)).not.toHaveProperty('turnModel')
+    } finally {
+      for (const callback of res.closeHandlers) callback()
+      await pending
+    }
+    expect(notify).toBeUndefined()
+  })
+
   it('sends the process wait on first read and resume and clears it without a log change', async () => {
     const ctx = context()
     const sidecar = repository({
