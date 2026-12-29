@@ -147,7 +147,8 @@ describe('a subagent call', () => {
     expect(host.textContent).toContain('Read the diff.')
     // The reason of a failed call is only in its result.
     await act(async () => { root.render(<ClaudeOpenAgentContext.Provider value={openAgent}>{row({ toolUseId: 'call-2', isError: true, phase: 'failed', description: 'Failed to review the parser', output: 'No such agent type.', agent: { taskId: 'a1', status: 'failed' } })}</ClaudeOpenAgentContext.Provider>) })
-    expect(host.textContent).not.toContain('· Failed')
+    expect(host.textContent).toContain('Review the parser · Failed')
+    expect(host.textContent).not.toContain('Failed to')
     await click()
     expect(openAgent).toHaveBeenCalledTimes(1)
     expect(host.textContent).toContain('No such agent type.')

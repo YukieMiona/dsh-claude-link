@@ -566,11 +566,12 @@ function SubagentRow({ tool, t }: { tool: ClaudeTranscriptTool; t: Translate }) 
   const stopped = !failed && (agent?.status === 'stopped' || agent?.status === 'killed')
   const usage = agent?.usage
   const facts = [
-    // The description of a refused call already says that it failed.
-    refused ? undefined : failed ? t('failed') : stopped ? t('teamStatusStopped') : undefined,
+    failed ? t('failed') : stopped ? t('teamStatusStopped') : undefined,
     usage?.durationMs === undefined || usage.durationMs <= 0 ? undefined : formatTurnDuration(usage.durationMs),
     usage?.totalTokens === undefined || usage.totalTokens <= 0 ? undefined : t('turnUsageTokens', { count: formatTokenCount(usage.totalTokens) }),
   ].filter(fact => fact !== undefined)
+  // The description of a refused call is a sentence that says so, in English.
+  const work = text(record(parsedValue(tool.input))?.description) ?? tool.description
   const page = refused || agent === undefined || openAgent === undefined ? undefined : () => { openAgent(agent.taskId) }
   return (
     <DisclosureRow
@@ -588,7 +589,7 @@ function SubagentRow({ tool, t }: { tool: ClaudeTranscriptTool; t: Translate }) 
       collapsedContent={(
         <>
           <span className="dsh-claude-flow-separator" aria-hidden="true" />
-          <span className="dsh-claude-flow-summary" data-error={failed || undefined}>{[tool.description, ...facts].join(' · ')}</span>
+          <span className="dsh-claude-flow-summary" data-error={failed || undefined}>{[work, ...facts].join(' · ')}</span>
         </>
       )}
     >

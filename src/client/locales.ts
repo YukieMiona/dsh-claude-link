@@ -10,7 +10,7 @@ export const zh = {
   running: '运行中',
   failed: '失败',
   done: '完成',
-  subagent: '子代理',
+  subagent: '子智能体',
   usedTool: '使用了 1 个工具',
   usedTools: '使用了 {count} 个工具',
   compacted: '已压缩上下文',
