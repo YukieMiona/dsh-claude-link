@@ -1377,6 +1377,11 @@ export class ClaudeSupervisor {
     return active.unreadSteered.size < MAX_UNREAD_STEERED_PROMPTS
   }
 
+  /** A setting change affects the next turn. Use the renderer that accepted the input. */
+  nativeTurn(sessionId: string): boolean {
+    return this.#entries.get(sessionId)?.active?.native === true
+  }
+
   #loop(sessionId: string): LoopState {
     let loop = this.#loops.get(sessionId)
     if (loop === undefined) {
@@ -1963,8 +1968,8 @@ export class ClaudeSupervisor {
     prompt: SDKUserMessage['message']['content'],
     /** The DSH messages this prompt carries, so a later step does not send them again. */
     messageIds: readonly string[] = [],
-    /** Whether the prompt holds only DSH notices (a subagent finished). */
-    notice = false,
+    /** A notice can carry the original session message for the plugin transcript. */
+    notice: boolean | { readonly relayText: string } = false,
   ): ClaudeSteeringOutcome {
     const entry = this.#entries.get(sessionId)
     const active = entry?.active
@@ -1998,11 +2003,13 @@ export class ClaudeSupervisor {
     // everything the turn did — reading as the question the whole answer was
     // for. In the transcript it lands between the work before it and the work
     // after it, which is where the reader typed it.
+    // Native chat draws the relay from its user/message event, at the event's exact seq.
+    if (typeof notice === 'object' && active.native) return 'delivered'
     void this.#appendSafely(active, {
       kind: 'steering',
       phase: 'completed',
-      title: 'Steered into the running turn',
-      summary: steeredText(prompt),
+      title: typeof notice === 'object' ? PEER_MESSAGE_TITLE : 'Steered into the running turn',
+      summary: typeof notice === 'object' ? notice.relayText : steeredText(prompt),
     })
     return 'delivered'
   }

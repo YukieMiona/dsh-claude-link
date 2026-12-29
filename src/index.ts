@@ -529,7 +529,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       ctx,
       supervisor,
       ctx.attachments,
-      async () => (await readRenderMode()) === 'native',
+      sessionId => supervisor.nativeTurn(sessionId),
       message => { ctx.logger.warn(message) },
     ), 'dsh-claude: steering bridge')
     // DSH empties an agent's queue when it stops: the next start fills it again.

@@ -5,6 +5,7 @@ import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { editDiffs, fileEdit, inputString, type EditDiff, type FileEdit } from '../file-edit.ts'
 import { TRUNCATED, isWorkflowAgentParent, type ClaudeActivityEvent, type ClaudeActivityPhase, type ClaudeTaskInfo, type ClaudeTaskStatus, type ClaudeUsage, type ClaudeWorkflowProgress } from '../events.ts'
 import { API_RETRY_TITLE, CALL_RECORD_TYPE, COMPACTION_FLOW_PREFIX, COMPACTION_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE, RECAP_RECORD_TYPE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
+import { relayText } from '../prompt-sources.ts'
 import { isProjectedTaskActivity } from './task-projection.ts'
 import { turnCutShort, turnEndedEarly, type ClaudeEarlyEnd } from './undrawn-prose.ts'
 
@@ -134,6 +135,7 @@ declare module '@deepseek-ai/dsh-client-ui-chat/client' {
     'claude-prose': ClaudeProseData
     'claude-call': ClaudeCallMarker
     'claude-recap': ClaudeRecapData
+    'claude-relay': { readonly text: string }
   }
 }
 
@@ -1178,6 +1180,31 @@ export const claudeProseDefinition: ConversationNodeDefinition<ClaudeProseState>
       // folded run with the tool cards, as Host reasoning does.
       ...(state.block.kind === 'text' ? { groupTree: 'turn' as const } : {}),
       data: state.block,
+    }
+  },
+}
+
+/** Claim only a relay accepted by a running turn. The Host keeps idle turn triggers.
+ *  The durable input owns the row both live and on replay, outside the tool group. */
+export const claudeRelayDefinition: ConversationNodeDefinition<{ readonly text: string }> = {
+  kind: 'claude-relay',
+  target: 'chat',
+  match(event) {
+    if (event.type !== 'user/message' || event.surfaceOp !== 'append'
+      || (event.data.source as { steered?: unknown }).steered !== true || !relayText(event.data)) return null
+    return { id: String(event.data.id), role: 'start', exclusive: true }
+  },
+  start(_context, { event }) {
+    if (event.type !== 'user/message') throw new Error('A relay requires a user/message event')
+    return { text: relayText(event.data)! }
+  },
+  update: context => context.state,
+  buildViewNode(context): ChatConversationViewNode | null {
+    if (context.state === undefined || context.start === undefined) return null
+    return {
+      key: context.key, kind: 'claude-relay', id: context.id, target: 'chat',
+      anchorSeq: context.start.event.seq, location: context.start.location,
+      visibility: 'visible', groupTree: 'input', data: context.state,
     }
   },
 }
