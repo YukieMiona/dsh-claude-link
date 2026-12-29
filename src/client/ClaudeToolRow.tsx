@@ -111,7 +111,7 @@ export function ClaudeToolRow(props: ClaudeToolRowOwner & { readonly t: Translat
   const summary = [...about, stopped ? t('teamStatusStopped') : failed ? firstLine(output) || t('failed') : undefined].filter(part => part !== undefined).join(' · ')
   const hasInput = Object.keys(input).length > 0
   return (
-    <div className="dsh-claude-tool-group-native" data-tool={toolName}>
+    <div className="dsh-claude-tool-group-native" data-inspect-scope data-tool={toolName}>
       <DisclosureRow
         rowClassName="dsh-claude-flow-row"
         leadingClassName="dsh-claude-flow-leading"

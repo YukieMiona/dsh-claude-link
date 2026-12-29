@@ -50,6 +50,8 @@ describe('the row of a Claude Code tool that DSH has no card for', () => {
     await act(async () => { root.render(<ClaudeToolRow {...props as never} t={t} />) })
     expect(host.textContent).toContain('Ship it')
     const button = [...host.querySelectorAll('button')].find(item => `${item.textContent ?? ''}${item.getAttribute('aria-label') ?? ''}`.includes(en.toolInspect))
+    // The Host's style shows the button on hover inside this scope only.
+    expect(button!.closest('[data-inspect-scope]')).not.toBeNull()
     await act(async () => { button!.click() })
     await act(async () => { (host.querySelector('[aria-expanded]') as HTMLElement).click() })
     expect(calls).toEqual(['inspect', 'toggle'])
