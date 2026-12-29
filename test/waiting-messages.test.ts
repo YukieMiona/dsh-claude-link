@@ -221,3 +221,58 @@ describe('a message that waits when DSH stops', () => {
     expect(second.startTurn()).toBeUndefined()
   })
 })
+
+describe('a message sent just before the person stops the turn', () => {
+  const byUser = { kind: 'aborted', reason: { kind: 'user' } }
+  const running = (options: ConstructorParameters<typeof HostProcess>[1] = {}) => {
+    const host = working(options)
+    host.drives = true
+    return host
+  }
+
+  it('opens the next turn, with older waiting messages before it', async () => {
+    const host = running()
+    host.agent.followup(pageMessage('beta'))
+    host.now += 60_000
+    host.agent.followup(pageMessage('gamma', [{ type: 'image' }]))
+    host.now += 1_240
+    host.endTurn(byUser)
+    expect(host.agent.status).toBe('idle')
+    await settle()
+    expect(host.agent.status).toBe('running')
+    // The turn took beta; gamma is next.
+    expect(host.waiting).toEqual(['gamma'])
+    // The second stop is a stop.
+    host.now += 1_000
+    host.endTurn(byUser)
+    await settle()
+    expect(host.agent.status).toBe('idle')
+    expect(host.waiting).toEqual(['gamma'])
+  })
+
+  it('waits when the stop comes later, when DSH stops, and in a session of another agent', async () => {
+    const late = running()
+    late.agent.followup(pageMessage('beta'))
+    late.now += 6_000
+    late.endTurn(byUser)
+    const other = running({ preset: 'code' })
+    other.agent.followup(pageMessage('beta'))
+    other.endTurn(byUser)
+    const disposed = running()
+    disposed.agent.followup(pageMessage('beta'))
+    disposed.endTurn({ kind: 'aborted', reason: { kind: 'disposed' } })
+    await settle()
+    for (const host of [late, other, disposed]) {
+      expect(host.agent.status).toBe('idle')
+      expect(host.waiting).toEqual(['beta'])
+    }
+  })
+
+  it('opens nothing for a message that the turn already took', async () => {
+    const host = running()
+    host.now += 500
+    host.endTurn(byUser)
+    await settle()
+    expect(host.agent.status).toBe('idle')
+  })
+})
