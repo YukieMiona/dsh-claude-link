@@ -1187,19 +1187,20 @@ interface CompactionRecord {
   readonly turn: number
   readonly step: number
   readonly phase: 'started' | 'ended'
-  readonly error?: string
+  readonly outcome?: 'failed' | 'interrupted'
 }
 
 function compactionRecord(event: ConversationMatch['event']): CompactionRecord | undefined {
   if ((event.type as string) !== COMPACTION_RECORD_TYPE) return undefined
   const data = event.data as unknown as Partial<CompactionRecord> | null
   if (!data || typeof data.id !== 'string' || !data.id || !Number.isSafeInteger(data.turn) || !Number.isSafeInteger(data.step)
-    || (data.phase !== 'started' && data.phase !== 'ended') || (data.error !== undefined && typeof data.error !== 'string')) return undefined
+    || (data.phase !== 'started' && data.phase !== 'ended') || (data.outcome !== undefined && data.outcome !== 'failed' && data.outcome !== 'interrupted')) return undefined
   return data as CompactionRecord
 }
 
-/** Reuse the Host's progress renderer without changing the model history. */
-export const claudeCompactionDefinition: ConversationNodeDefinition<CompactionRecord> = {
+/** Reuse the Host's progress renderer without changing the model history.
+ *  @param failure - the text of a failed compaction; the Host prints it as it is. */
+export const claudeCompactionDefinition = (failure: () => string): ConversationNodeDefinition<CompactionRecord> => ({
   kind: 'claude-compaction',
   target: 'chat',
   match(event) {
@@ -1227,12 +1228,12 @@ export const claudeCompactionDefinition: ConversationNodeDefinition<CompactionRe
       visibility: 'visible',
       data: {
         kind: 'compaction-progress',
-        status: data.phase === 'ended' ? 'ended' : closed ? 'interrupted' : 'running',
-        ...(data.error === undefined ? {} : { error: data.error }),
+        status: data.outcome === 'interrupted' ? 'interrupted' : data.phase === 'ended' ? 'ended' : closed ? 'interrupted' : 'running',
+        ...(data.outcome === 'failed' ? { error: failure() } : {}),
       },
     }
   },
-}
+})
 
 /** The away recap drawn at its record (server away-summary-routes.ts). */
 export interface ClaudeRecapData {

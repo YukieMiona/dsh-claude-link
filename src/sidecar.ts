@@ -25,7 +25,7 @@ import {
   type ClaudeTasksEvent,
   isWorkflowAgentParent,
 } from './events.ts'
-import { CLAUDE_ACTIVITY_EVENT, CLAUDE_PROGRESS_SUBTYPES, CLAUDE_UNKNOWN_MESSAGE_PREFIX, SDK_VERSION, claudeStatusTitle, type ClaudeRenderMode } from './constants.ts'
+import { CLAUDE_ACTIVITY_EVENT, CLAUDE_PROGRESS_SUBTYPES, CLAUDE_UNKNOWN_MESSAGE_PREFIX, COMPACTION_FLOW_PREFIX, SDK_VERSION, claudeStatusTitle, type ClaudeRenderMode } from './constants.ts'
 import {
   EMPTY_REWIND_STATE,
   MAX_REWIND_ANCHORS,
@@ -369,7 +369,8 @@ export function trimActivities(sorted: readonly ClaudeActivityEvent[]): ClaudeAc
   const currentTurn = sorted.reduce((turn, item) => Math.max(turn, item.turn), 0)
   const drop = new Set<ClaudeActivityEvent>()
   const tiers: ((item: ClaudeActivityEvent) => boolean)[] = [
-    item => item.kind === 'status',
+    // A compaction mark stays: it splits the step at its place.
+    item => item.kind === 'status' && item.detail?.startsWith(COMPACTION_FLOW_PREFIX) !== true,
     // A Workflow agent's start and end rows stay: the team lists it by them.
     item => item.kind === 'subagent' && item.parentToolUseId !== undefined
       && !(isWorkflowAgentParent(item.parentToolUseId) && item.toolUseId === undefined),

@@ -305,7 +305,7 @@ export function apply(ctx: Context): void {
     ctx.effect(() => uiConversation.events.register(claudeActivityStepDefinition), 'dsh-claude: Claude activity flow node')
     ctx.effect(() => uiConversation.events.register(claudeProseDefinition), 'dsh-claude: Claude prose between tool cards')
     ctx.effect(() => uiConversation.events.register(claudeCallDefinition), 'dsh-claude: plugin-drawn calls in call order')
-    ctx.effect(() => uiConversation.events.register(claudeCompactionDefinition), 'dsh-claude: compaction progress')
+    ctx.effect(() => uiConversation.events.register(claudeCompactionDefinition(() => t('compactionFailed'))), 'dsh-claude: compaction progress')
     ctx.effect(() => uiConversation.events.register(claudeRecapDefinition), 'dsh-claude: away recap line')
   }
   // The transcript node is always registered. Which renderer actually draws a

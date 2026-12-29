@@ -158,7 +158,7 @@ async function conversationAssembler(): Promise<InstanceType<typeof Conversation
   }
   const assembler = new Assembler(
     {
-      entries: () => [claudeTurnDefinition, claudeActivityStepDefinition, claudeProseDefinition, claudeCompactionDefinition, compactionDefinition, userTestDefinition, assistantTestDefinition],
+      entries: () => [claudeTurnDefinition, claudeActivityStepDefinition, claudeProseDefinition, claudeCompactionDefinition(() => 'not compacted'), compactionDefinition, userTestDefinition, assistantTestDefinition],
       fallbackEntry: () => undefined,
     },
     { entries: () => [timelineView, chatView] },
@@ -212,9 +212,12 @@ describe('Claude compaction rows', () => {
   })
 
   it('shows a failed end and interrupts an unpaired start when the turn closes', async () => {
-    const failed = { ...ended, data: { ...ended.data, error: 'Compaction failed' } }
+    const failed = { ...ended, data: { ...ended.data, outcome: 'failed' } }
+    const stopped = { ...ended, data: { ...ended.data, outcome: 'interrupted' } }
     const row = async (tail: object[]) => (await projectConversation([...history, ...tail])).chat.find(node => node.kind === 'compaction')
-    expect((await row([failed, ...closed]))?.data).toEqual({ kind: 'compaction-progress', status: 'ended', error: 'Compaction failed' })
+    expect((await row([failed, ...closed]))?.data).toEqual({ kind: 'compaction-progress', status: 'ended', error: 'not compacted' })
+    // The Host names this state in the language of the page.
+    expect((await row([stopped]))?.data).toEqual({ kind: 'compaction-progress', status: 'interrupted' })
     expect((await row(closed))?.data).toEqual({ kind: 'compaction-progress', status: 'interrupted' })
     const assembler = await conversationAssembler()
     assembler.replaceWindow(history.map(event => ({ event, view: undefined })) as never, false)

@@ -2193,7 +2193,7 @@ export class ClaudeSupervisor {
     const active = this.#entries.get(agent.id as string)?.active
     const summary = 'DSH ended the step before this tool answered'
     if (active?.agent !== agent || !active.steps?.hostResult(callId, summary)) return
-    this.#endCompaction(active, 'Compaction interrupted')
+    this.#endCompaction(active, 'interrupted')
     active.rows?.settleStep(summary)
   }
 
@@ -2702,7 +2702,7 @@ export class ClaudeSupervisor {
     }
     if (active.native && request.proxiedTools !== undefined && request.proxiedTools.size > 0) {
       active.steps = new NativeSteps(request.proxiedTools, calls => {
-        this.#endCompaction(active, 'Compaction interrupted')
+        this.#endCompaction(active, 'interrupted')
         // The prose before the calls is the step's own message.
         const prose = [...active.stepProse.splice(0), ...active.segment.splice(0)].filter(block => !active.liveDrawn.has(block))
         active.liveText.clear()
@@ -4077,7 +4077,7 @@ export class ClaudeSupervisor {
         return
       case 'compaction-end':
         if (active.compacting !== undefined) {
-          this.#endCompaction(active, message.failed ? 'Compaction failed' : undefined)
+          this.#endCompaction(active, message.failed ? 'failed' : undefined)
           active.awaitingBoundary = !message.failed
         }
         return
@@ -4697,7 +4697,7 @@ export class ClaudeSupervisor {
     result: Extract<NormalizedSdkMessage, { kind: 'result' }>,
   ): Promise<void> {
     if (entry.active !== active) return
-    this.#endCompaction(active, result.success ? undefined : 'Compaction failed')
+    this.#endCompaction(active, result.success ? undefined : 'failed')
     if (active.aborted) {
       await this.#upsertTranscriptText(active)
       await this.#flushTranscript(active)
@@ -5038,13 +5038,13 @@ export class ClaudeSupervisor {
   }
 
   /** Settle before releasing the step. A crash leaves the start in a closed turn. */
-  #endCompaction(active: ActiveTurn, error?: string): void {
+  #endCompaction(active: ActiveTurn, outcome?: 'failed' | 'interrupted'): void {
     const row = active.compacting
     if (row === undefined) return
     delete active.compacting
     try {
       if (!stepIsOpen(active.agent.session.snapshotEvents(), row)) return
-      active.record?.(COMPACTION_RECORD_TYPE, { ...row, phase: 'ended', ...(error === undefined ? {} : { error }) })
+      active.record?.(COMPACTION_RECORD_TYPE, { ...row, phase: 'ended', ...(outcome === undefined ? {} : { outcome }) })
     } catch {
       // The Client shows an unmatched start as interrupted when the turn closes.
     }
@@ -5293,7 +5293,7 @@ export class ClaudeSupervisor {
     if (active === undefined || entry.state === 'interrupting') return
     entry.state = 'interrupting'
     active.aborted = true
-    this.#endCompaction(active, 'Compaction stopped')
+    this.#endCompaction(active, 'interrupted')
     // Before the output ends: the Host writes step/end as soon as the stream
     // finishes, and an open tool row under it breaks the next load.
     this.#writeSegment(active)
@@ -5352,7 +5352,7 @@ export class ClaudeSupervisor {
 
   async #handleDisconnect(entry: SupervisorEntry, error: unknown): Promise<void> {
     const active = entry.active
-    if (active !== undefined) this.#endCompaction(active, 'Compaction interrupted')
+    if (active !== undefined) this.#endCompaction(active, 'interrupted')
     // A kept Claude that ends before the turn a restart cut short ended (no
     // DSH turn drew it yet, the one that draws it is still open, or no DSH
     // turn opened and it runs unshown) goes on with nothing: the Host's
@@ -5449,7 +5449,7 @@ export class ClaudeSupervisor {
     if (this.#entries.get(entry.sessionId) === entry) this.#entries.delete(entry.sessionId)
     this.#logger?.warn(`dsh-claude: stopping Claude Code for ${entry.sessionId}: ${error.message}`)
     // First, so that the turn fails with this and not as an abort.
-    if (entry.active !== undefined) this.#endCompaction(entry.active, 'Compaction interrupted')
+    if (entry.active !== undefined) this.#endCompaction(entry.active, 'interrupted')
     entry.active?.output.fail(error)
     // A Claude that may close down by itself reports to Anthropic once more.
     entry.process?.kill('SIGKILL')
@@ -5461,7 +5461,7 @@ export class ClaudeSupervisor {
   async #disposeEntry(entry: SupervisorEntry, reason: string): Promise<void> {
     if (entry.state === 'disposed') return
 
-    if (entry.active !== undefined) this.#endCompaction(entry.active, 'Compaction interrupted')
+    if (entry.active !== undefined) this.#endCompaction(entry.active, 'interrupted')
     entry.disposeReason = reason
     entry.regionWatch?.release()
     // Every end is traced: the plugin logger reaches no file, and an idle

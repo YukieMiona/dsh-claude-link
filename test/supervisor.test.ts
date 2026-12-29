@@ -4652,8 +4652,8 @@ describe('Claude native renderer mirroring', () => {
       query.push(status({ status: null, compact_result: 'failed', compact_error: 'private diagnostic' }))
       query.push(result())
       await collect(output)
-      expect(records().map(data => [data.phase, data.error])).toEqual([
-        ['started', undefined], ['ended', undefined], ['started', undefined], ['ended', 'Compaction failed'],
+      expect(records().map(data => [data.phase, data.outcome])).toEqual([
+        ['started', undefined], ['ended', undefined], ['started', undefined], ['ended', 'failed'],
       ])
       expect(records()[0]!.id).toBe(records()[1]!.id)
       expect(records()[2]!.id).toBe(records()[3]!.id)
@@ -4674,7 +4674,7 @@ describe('Claude native renderer mirroring', () => {
       const row = { id: records()[0]!.id, turn: 1, step: 1 }
       expect(records()).toEqual([
         { ...row, phase: 'started' },
-        { ...row, phase: 'ended', ...(end === 'complete' ? {} : { error: expect.any(String) }) },
+        { ...row, phase: 'ended', ...(end === 'complete' ? {} : { outcome: end === 'failure' ? 'failed' : 'interrupted' }) },
       ])
     })
 
@@ -4686,7 +4686,7 @@ describe('Claude native renderer mirroring', () => {
       const iterator = output[Symbol.asyncIterator]()
       expect((await iterator.next()).value.type).toBe('tool-calls')
       expect(records()).toMatchObject([
-        { step: 1, phase: 'started' }, { step: 1, phase: 'ended', error: 'Compaction interrupted' },
+        { step: 1, phase: 'started' }, { step: 1, phase: 'ended', outcome: 'interrupted' },
       ])
       await runtime.proxyResult(agent, output, 'tool-1', new AbortController().signal)
       rows.push({ type: 'step/end', seq: rows.length, data: { turn: 1, step: 1 } })
