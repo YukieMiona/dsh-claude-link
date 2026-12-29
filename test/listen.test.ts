@@ -43,6 +43,7 @@ describe('the tool that hears a sound file', () => {
   it('asks the model of the session and gives back its answer', async () => {
     const file = join(folder, 'probe.wav')
     await writeFile(file, WAV)
+    expect(await setup('auto/hears[1M]').listen(file)).toEqual({ failed: false, text: 'Five beeps.' })
     const { listen, sent } = setup('auto/hears[1m]')
     expect(await listen(file)).toEqual({ failed: false, text: 'Five beeps.' })
     expect(sent()).toHaveLength(1)
@@ -94,6 +95,9 @@ describe('the tool that hears a sound file', () => {
     const tag = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 1, 2]), Buffer.alloc(130, 7), Buffer.from([0, 0])])
     expect(soundFormat(Buffer.concat([tag, Buffer.from([0xff, 0xfb, 0x90, 0])]))).toBe('mp3')
     expect(soundFormat(tag)).toBeUndefined()
+    const footed = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 4, 0, 0x10, 0, 0, 0, 2]), Buffer.alloc(2, 7), Buffer.from('3DI\x04\0\x10\0\0\0\x02'), Buffer.from([0xff, 0xfb, 0x90, 0])])
+    expect(soundFormat(footed)).toBe('mp3')
+    expect(soundFormat(wav(chunk('fmt ', ''), chunk('data', 'only text')))).toBeUndefined()
     expect(soundFormat(Buffer.from('ID3 is the name of a tag, and this is a text.'))).toBeUndefined()
     expect(format(0xff, 0xfb, 0x90, 0)).toBe('mp3')
     expect(format(0xff, 0xf3, 0x64, 0)).toBe('mp3')

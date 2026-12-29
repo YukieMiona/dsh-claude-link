@@ -25,7 +25,7 @@ export function soundFormat(bytes: Buffer): SoundFormat | undefined {
     // Chunks of a name, a length and the content, padded to an even length.
     for (let at = 12, described = false; at + 8 < bytes.length; at += 8 + bytes.readUInt32LE(at + 4) + bytes.readUInt32LE(at + 4) % 2) {
       const name = bytes.toString('latin1', at, at + 4)
-      if (name === 'fmt ') described = true
+      if (name === 'fmt ' && bytes.readUInt32LE(at + 4) >= 16) described = true
       if (name === 'data') return described ? 'wav' : undefined
     }
     return undefined
@@ -35,7 +35,8 @@ export function soundFormat(bytes: Buffer): SoundFormat | undefined {
     // The tag gives its length in four bytes of seven bits, and zeros can follow it.
     const size = [...bytes.subarray(6, 10)]
     if (size.length < 4 || size.some(byte => byte > 0x7f)) return undefined
-    start = 10 + size.reduce((sum, byte) => sum * 128 + byte, 0)
+    // A flag names a footer of ten more bytes.
+    start = 10 + size.reduce((sum, byte) => sum * 128 + byte, 0) + (bytes[5]! & 0x10 ? 10 : 0)
     while (bytes[start] === 0) start += 1
   }
   return mp3Frame(bytes, start) ? 'mp3' : undefined
@@ -51,8 +52,10 @@ async function readSound(file: string): Promise<{ format: SoundFormat; data: str
       if (!stat.isFile()) return `${file} is not a file.`
       const tooLarge = (size: number) => `${file} has ${String(size)} bytes. The limit is ${String(MAX_SOUND_BYTES)}: cut the file, or make an mp3 of it.`
       if (stat.size > MAX_SOUND_BYTES) return tooLarge(stat.size)
-      const bytes = await handle.readFile()
-      // A recording can grow while it is read.
+      // A recording can grow while it is read: at most one byte over the limit.
+      const parts: Buffer[] = []
+      for await (const part of handle.createReadStream({ start: 0, end: MAX_SOUND_BYTES, autoClose: false })) parts.push(part as Buffer)
+      const bytes = Buffer.concat(parts)
       if (bytes.length > MAX_SOUND_BYTES) return tooLarge(bytes.length)
       const format = soundFormat(bytes)
       return format === undefined ? `${file} is not a wav or mp3 file. Convert it first.` : { format, data: bytes.toString('base64') }
@@ -116,7 +119,7 @@ export function listenTools(host: ListenHost): (sessionId: string) => SdkMcpTool
     },
     async ({ file, question }, extra) => {
       const failed = (text: string) => ({ isError: true, content: [{ type: 'text' as const, text }] })
-      const model = host.model(sessionId)?.replace(/\[1m\]$/u, '')
+      const model = host.model(sessionId)?.replace(/\[1m\]$/iu, '')
       if (model === undefined) return failed('Claude Code does not run for this session, so its model is not known.')
       const stopped = (extra as { signal?: AbortSignal } | undefined)?.signal
       const limit = (ms: number) => AbortSignal.any([AbortSignal.timeout(ms), ...(stopped === undefined ? [] : [stopped])])
