@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { MESSAGES_PER_HOUR, messageSessionTools } from '../src/message-session.ts'
 import { isNoticeMessage, isPeerTurnMessage, noticeText } from '../src/prompt-sources.ts'
-import { scheduledSendMessage } from '../src/scheduled-sends.ts'
+import { deliverScheduledSend, scheduledSendMessage } from '../src/scheduled-sends.ts'
 
 function setup(outcome: 'sent' | 'waiting' | 'refused' = 'sent') {
   const sent: string[][] = []
@@ -47,6 +47,18 @@ describe('a message to another session', () => {
     expect(isPeerTurnMessage(relayed)).toBe(false)
     expect(isNoticeMessage(scheduledSendMessage('hello', true))).toBe(true)
     expect(scheduledSendMessage('hello', false).source).toEqual({ kind: 'user' })
+  })
+
+  it('joins the running turn, while the words of the owner wait for the next one', () => {
+    const calls: [string, unknown][] = []
+    const agent = {
+      followup: (message: { source: { kind: string } }) => { calls.push(['followup', message.source.kind]) },
+      steer: (message: { source: { kind: string } }) => { calls.push(['steer', message.source.kind]) },
+    } as never
+    deliverScheduledSend(agent, 'hello', false, 'session-a')
+    deliverScheduledSend(agent, 'hello', false)
+    deliverScheduledSend(agent, 'hello', true)
+    expect(calls).toEqual([['steer', 'agent-message'], ['followup', 'user'], ['followup', 'claude-notice']])
   })
 
   it('is read as a notice that the sender cannot end', () => {

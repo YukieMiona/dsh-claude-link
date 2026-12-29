@@ -75,7 +75,7 @@ import { detectWindowsSystemProxy, withSystemProxy, type ProxyEnv } from './syst
 import { normalizePlanUsage, probePlanUsage, recordPlanUsage, type PlanUsageReport } from './plan-usage.ts'
 import { registerPlanUsageRoute } from './plan-usage-routes.ts'
 import { claudeGateway, claudeLimitResetAt, gatewayProcessEnv, isGatewayModel, readGatewayModels, readMagpieQuotas } from './magpie.ts'
-import { ScheduledSendStore, registerScheduledSendRoute, scheduledSendMessage, scheduledSendWaker } from './scheduled-sends.ts'
+import { ScheduledSendStore, deliverScheduledSend, registerScheduledSendRoute, scheduledSendWaker } from './scheduled-sends.ts'
 import { LoopStore } from './loop-store.ts'
 import { ClaudeHostJobs } from './host-jobs.ts'
 import { createPresetModelSync, type ModelSelection } from './preset-model-sync.ts'
@@ -812,7 +812,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         wakeForScheduledSend(sessionId)
         return 'unavailable'
       }
-      agent.followup(scheduledSendMessage(text, automatic, from))
+      deliverScheduledSend(agent, text, automatic, from)
       return 'sent'
     },
   })
