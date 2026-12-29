@@ -29,7 +29,7 @@ import { CALL_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE, SESSION_MESSAGE_TOOLS 
 
 /** Claude Code tool names mapped to the names of the Host's tool cards
  *  (dsh-client-ui-tool toolviews). The cards read Claude's own argument keys
- *  (`command`, `file_path`, `pattern`), except for the question card.
+ *  (`command`, `file_path`, `pattern`), except for the question and the skill card.
  *  A name not listed keeps Claude's name and gets the generic card. */
 export const HOST_TOOL_NAMES: Readonly<Record<string, string>> = Object.freeze({
   Bash: 'bash',
@@ -43,6 +43,7 @@ export const HOST_TOOL_NAMES: Readonly<Record<string, string>> = Object.freeze({
   WebSearch: 'web_search',
   TodoWrite: 'todo_write',
   AskUserQuestion: 'ask_user_question',
+  Skill: 'skill',
 })
 
 import { dshToolCardsOn } from './live-settings.ts'
@@ -240,7 +241,7 @@ export class NativeToolRows {
     const callId = ToolCallId(toolUseId)
     const name = hostToolName(toolName)
     const questions = toolName === 'AskUserQuestion' ? parseQuestions(input, toolUseId) : undefined
-    const args = callArguments(questions === undefined ? input : {
+    const args = callArguments(questions === undefined ? cardInput(toolName, input) : {
       questions: questions.map(({ multiSelect, ...item }) => ({ ...item, multi_select: multiSelect })),
     })
     const announcement = createAssistantMessage({
@@ -450,6 +451,14 @@ export class NativeToolRows {
       }
     }
   }
+}
+
+/** One tool's input under the keys that its Host card reads: the skill card
+ *  takes the skill from `name`, and Claude names it `skill`. */
+export function cardInput(toolName: string, input: unknown): unknown {
+  if (toolName !== 'Skill' || typeof input !== 'object' || input === null || !('skill' in input)) return input
+  const { skill, ...rest } = input
+  return { name: skill, ...rest }
 }
 
 export function callArguments(input: unknown): string {

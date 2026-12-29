@@ -1,6 +1,6 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { callArguments, hostToolName, resultText } from './native-tool-rows.ts'
+import { callArguments, cardInput, hostToolName, resultText } from './native-tool-rows.ts'
 import { ClaudeOnlyToolRegistry } from './claude-only-tools.ts'
 
 /**
@@ -34,7 +34,7 @@ export function nativeStepsEnabled(env: NodeJS.ProcessEnv = process.env): boolea
  *  it streamed (2026-12-10). */
 export const NATIVE_STEP_TOOLS: ReadonlySet<string> = new Set([
   'Bash', 'Read', 'Edit', 'MultiEdit', 'Write', 'Grep', 'Glob', 'WebFetch', 'WebSearch',
-  // No Host card of their own: drawn as generic cards under Claude's name.
+  // No Host card of their own, except for Skill.
   // Claude calls ToolSearch before many first uses of a tool, and the prose
   // before it moved to a row in 3 of 5 recorded turns (2026-12-10).
   'ToolSearch', 'Skill', 'Monitor', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet',
@@ -198,7 +198,7 @@ export class NativeSteps {
     }
     group.all.add(toolUseId)
     if (!proxied) return false
-    group.proxied.push({ id: toolUseId, name: hostToolName(toolName), arguments: callArguments(input) })
+    group.proxied.push({ id: toolUseId, name: hostToolName(toolName), arguments: callArguments(cardInput(toolName, input)) })
     this.#waiters.set(toolUseId, waiter())
     this.#drawn.add(toolUseId)
     return true

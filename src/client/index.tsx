@@ -18,6 +18,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import { claudeActivityStepDefinition, claudeCallDefinition, claudeProseDefinition, claudeRecapDefinition, claudeTurnDefinition, watchClaudeProse } from './conversation-sidecar.ts'
 import { ClaudeActivityTail, type ClaudeActivityTailInjected } from './ClaudeActivityTail.tsx'
 import { ClaudeActivityNode, ClaudeCallNode, ClaudeProseNode, type ClaudeActivityNodeInjected } from './ClaudeActivityNode.tsx'
+import { CLAUDE_TOOL_ROWS, ClaudeToolRow } from './ClaudeToolRow.tsx'
 import { ClaudeRecapNode } from './ClaudeRecapNode.tsx'
 import { watchAwayRecap } from './away-recap.ts'
 import { backgroundToolCall } from './background-task-api.ts'
@@ -380,6 +381,9 @@ export function apply(ctx: Context): void {
     key: 'claude-recap',
     locale: namespace,
   }, ClaudeRecapNode))
+  ctx.slots.inject('tool.call.toolview', function* () {
+    for (const key of Object.keys(CLAUDE_TOOL_ROWS)) yield ctx.slots.register({ name: 'tool.call.toolview', key, locale: namespace }, ClaudeToolRow)
+  })
   // Host 0.1.5 has no details column: the panels are tab types of the
   // right sidebar, declared once here and opened per session below.
   // DSH subagents a Claude lead started over mcp__dsh: Host child sessions,
