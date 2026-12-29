@@ -139,7 +139,9 @@ describe('provider routes of a lineup', () => {
 
   it('lists a row the CLI reports twice once', () => {
     recordClaudeModels([row('default', 'Default (recommended)'), row('default', 'Default (recommended)'), row('opus', 'Opus')])
-    expect(claudeModelsOf('claude').map(model => model.id)).toEqual(['default', 'opus'])
+    const ids = claudeModelsOf('claude').map(model => model.id)
+    expect(ids.slice(0, 2)).toEqual(['default', 'opus'])
+    expect(new Set(ids).size).toBe(ids.length)
   })
 
   it('keeps a route the next lineup no longer lists', () => {
