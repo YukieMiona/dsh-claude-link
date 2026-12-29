@@ -8,7 +8,7 @@ import { en, type ClaudeCodeSettingsKey } from '../src/client/locales.ts'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const groups = [{ id: 'claude', models: [{ id: 'opus', reasoning: { defaultEffort: 'medium' } }, { id: 'haiku' }] }]
+const groups = [{ id: 'claude', models: [{ id: 'opus', reasoning: { defaultEffort: 'medium' } }, { id: 'haiku' }, { id: 'sonnet', reasoning: {} }] }]
 const picked = (model: string, reasoningEffort?: string): ModelDirectoryView =>
   ({ current: { provider: 'claude', model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }, groups })
 
@@ -79,10 +79,17 @@ describe('a choice in the picker during a turn', () => {
     expect(page.host.textContent).toBe('')
   })
 
+  it('counts the default of a model as a choice, also when it has no name', () => {
+    expect(waitsForNextTurn({ model: 'opus' }, picked('opus', 'high'))).toBe('effort')
+    expect(waitsForNextTurn({ model: 'opus' }, picked('opus', 'medium'))).toBeUndefined()
+    expect(waitsForNextTurn({ model: 'sonnet', effort: 'off' }, picked('sonnet'))).toBe('effort')
+    expect(waitsForNextTurn({ model: 'sonnet' }, picked('sonnet', 'off'))).toBe('effort')
+    expect(waitsForNextTurn({ model: 'sonnet' }, picked('sonnet'))).toBeUndefined()
+  })
+
   it('claims nothing when one side is unknown', () => {
     expect(waitsForNextTurn(undefined, picked('opus', 'high'))).toBeUndefined()
     expect(waitsForNextTurn({ model: 'opus', effort: 'low' }, { current: null, groups: [] })).toBeUndefined()
-    expect(waitsForNextTurn({ model: 'opus' }, picked('opus', 'high'))).toBeUndefined()
     expect(waitsForNextTurn({ model: 'haiku', effort: 'low' }, picked('haiku'))).toBeUndefined()
   })
 })

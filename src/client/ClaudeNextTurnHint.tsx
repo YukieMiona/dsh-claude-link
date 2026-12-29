@@ -36,9 +36,11 @@ export function waitsForNextTurn(turn: ClaudeTurnModel | undefined, view: ModelD
   const current = view?.current
   if (turn === undefined || current === null || current === undefined) return undefined
   if (current.model !== turn.model) return 'model'
-  const effort = current.reasoningEffort
-    ?? view?.groups.find(group => group.id === current.provider)?.models.find(model => model.id === current.model)?.reasoning?.defaultEffort
-  return turn.effort !== undefined && effort !== undefined && effort !== turn.effort ? 'effort' : undefined
+  const reasoning = view?.groups.find(group => group.id === current.provider)?.models.find(model => model.id === current.model)?.reasoning
+  if (reasoning === undefined) return undefined
+  // Without an effort of its own, either side runs with the default of the model, which can be unnamed.
+  const effective = (effort: string | undefined): string | undefined => effort ?? reasoning.defaultEffort
+  return effective(current.reasoningEffort) !== effective(turn.effort) ? 'effort' : undefined
 }
 
 /** A turn that begins reports its model a moment after the page sees it run. */
