@@ -2268,11 +2268,12 @@ export class ClaudeSupervisor {
   /** The model and the effort of the turn that runs; undefined between turns. */
   turnModel(sessionId: string): ClaudeTurnModel | undefined {
     const entry = this.#entries.get(sessionId)
-    if (entry?.active === undefined) return undefined
+    // A stopped turn has ended on the page, while the CLI can take seconds to confirm it.
+    if (entry?.active === undefined || entry.active.aborted) return undefined
     return { model: entry.model, ...(entry.thinkingMode === undefined ? {} : { effort: entry.thinkingMode }) }
   }
 
-  /** Calls back when a turn is asked for, and when it has its process. */
+  /** Calls back when a turn is asked for, when it has its process, and when it ends. */
   subscribeTurnModel(listener: (sessionId: string) => void): () => void {
     this.#turnModelListeners.add(listener)
     return () => { this.#turnModelListeners.delete(listener) }
@@ -4802,6 +4803,7 @@ export class ClaudeSupervisor {
       active.signal.removeEventListener('abort', active.abortListener)
     }
     entry.active = undefined
+    this.#turnModelChanged(entry.sessionId)
     entry.state = 'idle'
     this.#saveRecovery(entry)
     entry.lastUsedAt = Date.now()
@@ -5242,6 +5244,7 @@ export class ClaudeSupervisor {
     if (active === undefined || entry.state === 'interrupting') return
     entry.state = 'interrupting'
     active.aborted = true
+    this.#turnModelChanged(entry.sessionId)
     // Before the output ends: the Host writes step/end as soon as the stream
     // finishes, and an open tool row under it breaks the next load.
     this.#writeSegment(active)

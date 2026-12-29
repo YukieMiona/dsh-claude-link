@@ -3591,8 +3591,13 @@ describe('Claude supervisor', () => {
       const output = await runtime.runTurn({ agent: owner.agent, prompt: 'long task', signal: controller.signal })
       const query = transport.queries[0]!
       query.interrupt.mockImplementation(() => new Promise(() => {}))
+      const reported: unknown[] = []
+      runtime.subscribeTurnModel(id => { reported.push(runtime.turnModel(id)) })
+      expect(runtime.turnModel(owner.agent.id as string)).toBeDefined()
       controller.abort()
       await expect(collect(output)).rejects.toMatchObject({ name: 'AbortError' })
+      // The page can start the next turn now, before the CLI confirms the stop.
+      expect(reported).toEqual([undefined])
       await vi.advanceTimersByTimeAsync(CLAUDE_INTERRUPT_TIMEOUT_MS)
       await vi.waitFor(() => expect(runtime.snapshots()).toHaveLength(0))
       await runtime.dispose()
@@ -4473,6 +4478,7 @@ describe('Claude supervisor', () => {
     expect(runtime.snapshots()[0]).toMatchObject({ thinkingMode: 'xhigh' })
     transport.queries[0]!.push(result('two'))
     await expect(collect(second)).resolves.toContainEqual({ type: 'complete', text: 'two' })
+    await vi.waitFor(() => expect(reported).toEqual([undefined, 'xhigh', undefined]))
     await runtime.dispose()
   })
 
