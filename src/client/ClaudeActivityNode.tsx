@@ -4,13 +4,14 @@ import {
   DiffBlock,
   type DiffBlockLabels,
   DisclosureRow,
+  IconAgentPresetOutlineRegular,
   IconApiOutlineRegular,
   IconThinkOutlineRegular,
   StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ClaudeActivityEvent, ClaudeUsage } from '../events.ts'
-import { PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE } from '../constants.ts'
+import { PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, TASK_TOOL_NAMES } from '../constants.ts'
 import type { ClaudeActivityChatData, ClaudeCompaction, ClaudeSubcall, ClaudeTranscriptTool, ClaudeWorkflowView } from './conversation-sidecar.ts'
 import { workflowGlyph, type ClaudeWorkflowAgent } from '../events.ts'
 import { anchoredCalls, anchoredRows, itemsForCall, itemsForRow, transcriptItemsForStep, withoutAnchored } from './conversation-sidecar.ts'
@@ -27,11 +28,12 @@ export interface ClaudeActivityNodeInjected {
   backgroundCall?: (toolUseId: string) => Promise<string>
   /** Turns inline-code paths of existing files into Sidebar links. */
   files?: FileMentionSource
-  /** Open one Workflow agent's conversation in a Teammate tab. */
+  /** Open the conversation of a subagent or a Workflow agent in a Teammate tab. */
   openAgent?: (agentId: string) => void
 }
 
-/** The opener a Workflow card's agent lines use; the chat nodes provide it. */
+/** The opener of the subagent rows and of a Workflow card's agent lines; the
+ *  chat nodes provide it. */
 export const ClaudeOpenAgentContext = createContext<((agentId: string) => void) | undefined>(undefined)
 export type ClaudeActivityNodeProps = Omit<ChatNodeViewProps<'claude-activity-step'>, 't'> & ClaudeActivityNodeInjected & { t: Translate }
 
@@ -551,8 +553,59 @@ function SentMessageRow({ tool, to, message, t }: { tool: ClaudeTranscriptTool; 
   )
 }
 
+/** One subagent: what it does, its state, its time and its tokens. A click
+ *  opens its page. A call that failed opens in place, because only its result
+ *  says why; so does a call whose subagent is not known. */
+function SubagentRow({ tool, t }: { tool: ClaudeTranscriptTool; t: Translate }) {
+  const [open, setOpen] = useState(false)
+  const openAgent = useContext(ClaudeOpenAgentContext)
+  const { agent } = tool
+  const refused = tool.isError === true || tool.phase === 'failed'
+  const running = !refused && (agent?.status === undefined ? tool.phase === 'started' || tool.phase === 'updated' : agent.status === 'running')
+  const failed = refused || agent?.status === 'failed'
+  const stopped = !failed && (agent?.status === 'stopped' || agent?.status === 'killed')
+  const usage = agent?.usage
+  const facts = [
+    failed ? t('failed') : stopped ? t('teamStatusStopped') : undefined,
+    // While it runs, the time is the one of its last report, which can be minutes old.
+    running || usage?.durationMs === undefined || usage.durationMs <= 0 ? undefined : formatTurnDuration(usage.durationMs),
+    usage?.totalTokens === undefined || usage.totalTokens <= 0 ? undefined : t('turnUsageTokens', { count: formatTokenCount(usage.totalTokens) }),
+  ].filter(fact => fact !== undefined)
+  // The description of a refused call is a sentence that says so, in English.
+  const work = text(record(parsedValue(tool.input))?.description) ?? tool.description
+  const page = refused || agent === undefined || openAgent === undefined ? undefined : () => { openAgent(agent.taskId) }
+  return (
+    <DisclosureRow
+      rowClassName="dsh-claude-flow-row"
+      leadingClassName="dsh-claude-flow-leading"
+      titleClassName="dsh-claude-flow-title"
+      chevronClassName="dsh-claude-flow-chevron"
+      icon={failed ? <StateDot state="error" /> : running ? <StateDot state="ongoing" /> : stopped ? <StateDot state="warning" /> : <IconAgentPresetOutlineRegular size={14} />}
+      title={t('subagent')}
+      open={page === undefined && open}
+      expandable
+      expandOnRowClick
+      keepContentWhenOpen
+      onToggle={page ?? (() => setOpen(value => !value))}
+      collapsedContent={(
+        <>
+          <span className="dsh-claude-flow-separator" aria-hidden="true" />
+          <span className="dsh-claude-flow-summary" data-error={failed || undefined}>{[work, ...facts].join(' · ')}</span>
+        </>
+      )}
+    >
+      {tool.subcalls.length === 0 ? null : (
+        <div className="dsh-claude-flow-subcalls">
+          {tool.subcalls.map(subcall => <div key={subcall.toolUseId}>{subcallLine(subcall, t)}</div>)}
+        </div>
+      )}
+      <ToolPresentation tool={tool} t={t} />
+    </DisclosureRow>
+  )
+}
+
 export function ClaudeTranscriptToolGroup({
-  tools,
+  tools: all,
   additions,
   deletions,
   files: _files,
@@ -567,41 +620,48 @@ export function ClaudeTranscriptToolGroup({
   onBackground?: (toolUseId: string) => Promise<string>
 }) {
   const [open, setOpen] = useState(false)
+  const subagents = all.filter(tool => TASK_TOOL_NAMES.has(tool.toolName))
+  const tools = subagents.length === 0 ? all : all.filter(tool => !TASK_TOOL_NAMES.has(tool.toolName))
   const failed = tools.some(tool => tool.isError === true || tool.phase === 'failed')
   const running = tools.some(tool => tool.phase === 'started' || tool.phase === 'updated')
   const summary = tools.length === 1 ? t('usedTool') : t('usedTools', { count: tools.length })
   const hasDiff = additions !== undefined || deletions !== undefined
+  const subagentRows = subagents.map(tool => <SubagentRow key={tool.toolUseId} tool={tool} t={t} />)
+  if (tools.length === 0) return <>{subagentRows}</>
   const sent = tools.map(tool => ({ tool, message: sentMessage(tool) }))
   if (sent.every(({ message }) => message !== undefined)) {
-    return <>{sent.map(({ tool, message }) => <SentMessageRow key={tool.toolUseId} tool={tool} {...message!} t={t} />)}</>
+    return <>{sent.map(({ tool, message }) => <SentMessageRow key={tool.toolUseId} tool={tool} {...message!} t={t} />)}{subagentRows}</>
   }
   return (
-    <div className="dsh-claude-tool-group-native">
-      <DisclosureRow
-        rowClassName="dsh-claude-flow-row"
-        leadingClassName="dsh-claude-flow-leading"
-        titleClassName="dsh-claude-flow-title"
-        chevronClassName="dsh-claude-flow-chevron"
-        icon={failed ? <StateDot state="error" /> : running ? <StateDot state="ongoing" /> : <IconApiOutlineRegular size={14} />}
-        title={summary}
-        open={open}
-        expandable
-        expandOnRowClick
-        keepContentWhenOpen
-        onToggle={() => setOpen(value => !value)}
-        collapsedContent={hasDiff ? (
-          <span className="dsh-claude-tool-stats">
-            <span className="dsh-claude-diff-add">+{additions ?? 0}</span>
-            <span className="dsh-claude-diff-delete">−{deletions ?? 0}</span>
-          </span>
-        ) : undefined}
-      />
-      {open ? (
-        <div className="dsh-claude-tool-list">
-          {tools.map(tool => <ClaudeTranscriptToolItem key={tool.toolUseId} tool={tool} t={t} {...(onBackground === undefined ? {} : { onBackground })} />)}
-        </div>
-      ) : null}
-    </div>
+    <>
+      <div className="dsh-claude-tool-group-native">
+        <DisclosureRow
+          rowClassName="dsh-claude-flow-row"
+          leadingClassName="dsh-claude-flow-leading"
+          titleClassName="dsh-claude-flow-title"
+          chevronClassName="dsh-claude-flow-chevron"
+          icon={failed ? <StateDot state="error" /> : running ? <StateDot state="ongoing" /> : <IconApiOutlineRegular size={14} />}
+          title={summary}
+          open={open}
+          expandable
+          expandOnRowClick
+          keepContentWhenOpen
+          onToggle={() => setOpen(value => !value)}
+          collapsedContent={hasDiff ? (
+            <span className="dsh-claude-tool-stats">
+              <span className="dsh-claude-diff-add">+{additions ?? 0}</span>
+              <span className="dsh-claude-diff-delete">−{deletions ?? 0}</span>
+            </span>
+          ) : undefined}
+        />
+        {open ? (
+          <div className="dsh-claude-tool-list">
+            {tools.map(tool => <ClaudeTranscriptToolItem key={tool.toolUseId} tool={tool} t={t} {...(onBackground === undefined ? {} : { onBackground })} />)}
+          </div>
+        ) : null}
+      </div>
+      {subagentRows}
+    </>
   )
 }
 

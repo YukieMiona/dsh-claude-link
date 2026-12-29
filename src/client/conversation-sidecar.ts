@@ -51,6 +51,18 @@ export interface ClaudeTranscriptTool {
   /** A Workflow call's run, from the task board: its tool result only says
    *  that the run started, so the board is what shows it working. */
   workflow?: ClaudeWorkflowView
+  /** An Agent call's subagent, from the task board: a background call returns
+   *  at once with "launched", so the board is what shows it working. */
+  agent?: ClaudeAgentView
+}
+
+export interface ClaudeAgentView {
+  /** Opens the subagent's page. */
+  readonly taskId: string
+  /** Missing when the board no longer holds the subagent: a new Claude process
+   *  starts with an empty board. */
+  readonly status?: ClaudeTaskStatus
+  readonly usage?: ClaudeTaskInfo['usage']
 }
 
 export interface ClaudeWorkflowView extends ClaudeWorkflowProgress {
@@ -810,6 +822,7 @@ export function transcriptItemsForStep(
   }
   flushGroup()
   attachWorkflows(homes, tasks)
+  attachAgents(homes, tasks)
   return items
 }
 
@@ -896,6 +909,33 @@ function attachWorkflows(
       ...(task.workflowName === undefined ? {} : { description: task.workflowName }),
       phase: task.status === 'running' ? 'updated' : failed ? 'failed' : 'completed',
       ...(failed ? { isError: true } : {}),
+    }
+  }
+}
+
+/** Give each Agent call its subagent from the task board. The call's result
+ *  names it too: a subagent that SendMessage resumed is on the board under that
+ *  later call, and after a new Claude process it is not on the board at all. */
+function attachAgents(
+  homes: ReadonlyMap<string, { tools: ClaudeTranscriptTool[]; index: number }>,
+  tasks: readonly ClaudeTaskInfo[],
+): void {
+  for (const [toolUseId, home] of homes) {
+    const tool = home.tools[home.index]
+    if (tool === undefined || !TASK_TOOL_NAMES.has(tool.toolName)) continue
+    const named = inputRecord(tool.output)?.agentId
+    const agentId = typeof named === 'string' && named !== '' ? named : undefined
+    const task = tasks.find(candidate => candidate.toolUseId === toolUseId)
+      ?? (agentId === undefined ? undefined : tasks.find(candidate => candidate.taskId === agentId))
+    const taskId = task?.taskId ?? agentId
+    if (taskId === undefined) continue
+    home.tools[home.index] = {
+      ...tool,
+      agent: {
+        taskId,
+        ...(task === undefined ? {} : { status: task.status }),
+        ...(task?.usage === undefined ? {} : { usage: task.usage }),
+      },
     }
   }
 }

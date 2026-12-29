@@ -651,6 +651,20 @@ describe('Claude sidecar conversation projection', () => {
       expect(card([]).workflow).toBeUndefined()
     })
 
+    it('gives an Agent call its subagent from the task board', () => {
+      const call: ClaudeActivityEvent = { turn: 1, step: 1, ordinal: 1, kind: 'tool-call', phase: 'started', toolUseId: 'call-1', toolName: 'Agent', title: 'Agent', detail: JSON.stringify({ description: 'Review the change', prompt: 'Read it.' }) }
+      const launched: ClaudeActivityEvent = { turn: 1, step: 1, ordinal: 2, kind: 'tool-result', phase: 'completed', toolUseId: 'call-1', title: 'Tool completed', detail: JSON.stringify({ isAsync: true, status: 'async_launched', agentId: 'a1' }) }
+      const agentOf = (tasks: ClaudeTaskInfo[]) => transcriptItemsForStep([call, launched], 1, 1, tasks)
+        .flatMap(item => item.kind === 'tools' ? item.tools : [])[0]!.agent
+      const usage = { totalTokens: 1200, toolUses: 3, durationMs: 4000 }
+      expect(agentOf([{ taskId: 'a1', toolUseId: 'call-1', description: 'Review the change', status: 'running', usage }]))
+        .toEqual({ taskId: 'a1', status: 'running', usage })
+      // SendMessage resumed it: the board has it under the later call.
+      expect(agentOf([{ taskId: 'a1', toolUseId: 'call-9', description: 'Review the change', status: 'failed' }])).toEqual({ taskId: 'a1', status: 'failed' })
+      // A new Claude process emptied the board: the page still opens.
+      expect(agentOf([{ taskId: 'a2', toolUseId: 'call-2', description: 'Other', status: 'running' }])).toEqual({ taskId: 'a1' })
+    })
+
     it('renders the answers as question and answer pairs instead of protocol JSON', () => {
       const markup = renderToStaticMarkup(createElement(ClaudeTranscriptToolItem, {
         tool: {
