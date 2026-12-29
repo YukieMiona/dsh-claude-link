@@ -31,6 +31,8 @@ const MAX_BRANCHES_PER_QUERY = 50
 /** How long an unchanged checkout keeps its diff. Bounds what the key cannot
  *  see: a git setting, or an edit made and undone while the diff was read. */
 const DIFF_REUSE_MS = 60_000
+/** How long the patch of an unchanged new file is reused. */
+const NEW_FILES_REUSE_MS = 10 * 60_000
 /** How long an answer that only the files under `.git` can change is kept while
  *  those files are the same. Bounds what their stamps cannot show, such as an
  *  edit of the person's own Git configuration. Each Git process costs more
@@ -563,6 +565,11 @@ export class RepositoryStatusService {
   /** By repository, so that its checkouts share one query. */
   readonly #pullRequests = new Map<string, PullRequestLookup>()
   readonly #diffs = new Map<string, { expiresAt: number; root: string; key: string; value: RepositoryDiffStatus }>()
+  /** The patch of each new file, by checkout and path. Git reads one new file
+   *  for each process, and `diffKey` cannot vouch for a new folder. A checkout
+   *  expires as a whole: Git's settings change a patch too, and a removed
+   *  worktree is never asked for again. */
+  readonly #newFiles = new Map<string, { expiresAt: number; files: Map<string, { stamp: string; additions: number; patch: string; lossy: boolean }> }>()
   /** Answers of Git that hold while the files in `key` do, by checkout and question. */
   readonly #facts = new Map<string, Map<string, { expiresAt: number; key: string; value: unknown }>>()
   readonly #places = new Map<string, { expiresAt: number; key: string; value: CheckoutPlace }>()
@@ -687,6 +694,7 @@ export class RepositoryStatusService {
     this.#places.clear()
     // An action names the root of the checkout; a session can sit in a folder below it.
     for (const [key, diff] of this.#diffs) if (key === cwd || diff.root === cwd) this.#diffs.delete(key)
+    this.#newFiles.delete(cwd)
     // A query sent before the action must not answer for the state after it.
     this.#pullRequests.clear()
     // An action through a clone can be on a pull request read by number (a
@@ -746,6 +754,7 @@ export class RepositoryStatusService {
     this.#worktrees.clear()
     this.#pullRequests.clear()
     this.#diffs.clear()
+    this.#newFiles.clear()
     this.#facts.clear()
     this.#places.clear()
   }
@@ -976,9 +985,26 @@ export class RepositoryStatusService {
     let additions = 0
     let patch = ''
     let truncated = paths.length > MAX_UNTRACKED_DIFFS
-    for (const path of paths.slice(0, MAX_UNTRACKED_DIFFS)) {
+    const read = paths.slice(0, MAX_UNTRACKED_DIFFS)
+    for (const [checkout, held] of this.#newFiles) if (held.expiresAt <= Date.now()) this.#newFiles.delete(checkout)
+    const held = this.#newFiles.get(root) ?? { expiresAt: Date.now() + NEW_FILES_REUSE_MS, files: new Map() }
+    this.#newFiles.set(root, held)
+    const known = held.files
+    const present = new Set(read)
+    for (const path of known.keys()) if (!present.has(path)) known.delete(path)
+    for (const path of read) {
       // The caller is gone or the route budget elapsed: stop spawning.
       if (signal?.aborted === true) return { additions, files: paths.length, patch, truncated: true }
+      // Taken before the diff: an edit in between makes the next stamp differ.
+      const now = await stamp(join(root, path), lstat as typeof stat)
+      const before = known.get(path)
+      if (before !== undefined && before.stamp === now) {
+        additions += before.additions
+        patch += before.patch
+        if (before.lossy) truncated = true
+        continue
+      }
+      known.delete(path)
       const result = await run(this.#runtime, git, [
         ...PLAIN_NAMES, 'diff', '--no-ext-diff', '--no-color', '--unified=3', '--numstat', '--patch', '--no-index', '--', '/dev/null', path,
       ], root, GIT_TIMEOUT_MS, MAX_DIFF_BYTES)
@@ -987,9 +1013,20 @@ export class RepositoryStatusService {
         continue
       }
       const start = result.stdout.indexOf('diff --git ')
-      additions += parseDiffNumstat(start >= 0 ? result.stdout.slice(0, start) : result.stdout).additions
-      if (result.lossy) truncated = true
-      else if (start >= 0) patch += result.stdout.slice(start)
+      const text = result.lossy || start < 0 ? '' : result.stdout.slice(start)
+      const file = {
+        stamp: now,
+        additions: parseDiffNumstat(start >= 0 ? result.stdout.slice(0, start) : result.stdout).additions,
+        // `packPatchByFile` names a file past the cap and leaves it out, so its
+        // head is enough. The line end keeps the next file on a line of its own.
+        patch: text.length > MAX_FILE_PATCH_BYTES ? `${text.slice(0, MAX_FILE_PATCH_BYTES)}\n` : text,
+        lossy: result.lossy,
+      }
+      additions += file.additions
+      patch += file.patch
+      if (file.lossy) truncated = true
+      // No header: a nested repository, whose stamp says nothing of its files.
+      if (now !== 'absent' && (start >= 0 || result.lossy)) known.set(path, file)
     }
     return { additions, files: paths.length, patch, truncated }
   }
