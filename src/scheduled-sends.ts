@@ -3,8 +3,10 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { CLAUDE_SCHEDULED_SEND_PATH } from './constants.ts'
 import { registerPluginRoute, type PluginRouteIo } from './http.ts'
+import { CLAUDE_NOTICE_SOURCE, sessionMessageSource } from './prompt-sources.ts'
 
 /** A message the user asked to have sent to a session later.
  *
@@ -34,6 +36,8 @@ export interface ScheduledSendView {
   repeatMs?: number
   /** Due, but the session has no live agent yet; sent as soon as it has one. */
   waiting?: boolean
+  /** The session whose agent sent it. */
+  from?: string
 }
 
 export const SCHEDULED_SEND_MAX_TEXT_CHARS = 8_000
@@ -50,6 +54,13 @@ export const SCHEDULED_SEND_WAKE_RETRY_MS = 5 * 60_000
 export const SCHEDULED_SEND_WAKE_ATTEMPTS = 3
 const MAX_BODY_BYTES = 64 * 1024
 const MAX_SESSION_ID_CHARS = 1_024
+
+/** The message a send puts into the session. Only a send of the owner has the
+ *  `user` source: Claude reads each other one as a notice. */
+export function scheduledSendMessage(text: string, automatic: boolean, from?: string): UserMessage {
+  const source = from !== undefined ? sessionMessageSource(from) : { kind: automatic ? CLAUDE_NOTICE_SOURCE : 'user' }
+  return { id: randomUUID(), role: 'user', source, content: [{ type: 'text', text }] } as unknown as UserMessage
+}
 
 export type ScheduledSendDelivery = 'sent' | 'unavailable'
 
@@ -125,6 +136,7 @@ export class ScheduledSendStore {
         at: item.at,
         ...(item.repeatMs === undefined ? {} : { repeatMs: item.repeatMs }),
         ...(this.#waiting.has(item.id) ? { waiting: true } : {}),
+        ...(item.from === undefined ? {} : { from: item.from }),
       }))
   }
 
@@ -163,6 +175,16 @@ export class ScheduledSendStore {
     if (this.#sends.length === before) return false
     this.#persist()
     return true
+  }
+
+  /** Drop every send of a session that DSH cannot load. An agent that wrote to
+   *  it gets a notice, because it was told that the message is on its way. */
+  abandon(sessionId: string): void {
+    const gone = this.#sends.filter(item => item.sessionId === sessionId)
+    for (const send of gone) this.cancel(sessionId, send.id)
+    for (const from of new Set(gone.flatMap(send => send.from === undefined ? [] : [send.from]))) {
+      this.add(from, `DSH could not load ${sessionId}. Your message to it was not delivered.`, this.#now(), undefined, true)
+    }
   }
 
   /** Pass a message of one session's agent to another session now, or as soon

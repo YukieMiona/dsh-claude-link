@@ -48,7 +48,7 @@ export function repeatLabel(repeatMs: number | undefined, t: Translate): string 
 export function sendTiming(item: ScheduledSendItem, now: number, t: Translate): string {
   const repeat = repeatLabel(item.repeatMs, t)
   const when = item.waiting === true ? t('sendLaterWaiting') : item.at <= now ? t('loopDue') : t('loopNextIn', { time: countdown(item.at - now) })
-  return repeat === undefined ? when : `${repeat} · ${when}`
+  return [item.from === undefined ? undefined : t('sendLaterFrom'), repeat, when].filter(part => part !== undefined).join(' · ')
 }
 
 /** `2026-11-17T09:30`, in local time, for a `datetime-local` field. */

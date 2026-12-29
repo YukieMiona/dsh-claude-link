@@ -166,10 +166,10 @@ export function createDshToolBridge(
   agent: () => Agent | undefined,
   names: readonly string[] = DEFAULT_BRIDGED_DSH_TOOLS,
   warn: (message: string) => void = () => {},
-  /** Tools of this plugin, served beside those of the Host. */
+  /** Tools of this plugin, served beside those of the Host. An empty `names` offers none. */
   own: readonly SdkMcpToolDefinition[] = [],
 ): McpSdkServerConfigWithInstance | undefined {
-  const tools = [...bridgedDshTools(registry, agent, names, warn), ...own]
+  const tools = names.length === 0 ? [] : [...bridgedDshTools(registry, agent, names, warn), ...own]
   if (tools.length === 0) return undefined
   return createSdkMcpServer({ name: DSH_TOOL_BRIDGE_SERVER, version: '1.0.0', tools })
 }

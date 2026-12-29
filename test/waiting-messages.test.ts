@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { AUTO_RESUME_SOURCE } from '../src/prompt-sources.ts'
+import { scheduledSendMessage } from '../src/scheduled-sends.ts'
 import { FOREIGN_TURN_LABEL } from '../src/turn-labels.ts'
 import { messagesLostAtStop } from '../src/waiting-messages.ts'
 import { HostProcess, pageMessage, textOf } from './fixtures/host-queue.ts'
@@ -54,6 +55,14 @@ describe('a message that waits when DSH stops', () => {
     const second = new HostProcess(first.log).open()
     expect(second.agent.inbox.nextTurn).toEqual([beta, gamma])
     expect(second.warnings).toEqual([])
+  })
+
+  it('is back when another session sent it', () => {
+    const first = working()
+    const relayed = scheduledSendMessage('The build is green.', false, 'session-a')
+    first.agent.followup(relayed)
+    first.stop()
+    expect(new HostProcess(first.log).open().agent.inbox.nextTurn).toEqual([relayed])
   })
 
   it('comes back one time', () => {

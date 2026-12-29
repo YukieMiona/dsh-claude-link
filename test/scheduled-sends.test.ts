@@ -56,6 +56,18 @@ describe('scheduled sends', () => {
     expect(h.delivered).toEqual([{ sessionId: 's1', text: 'from a script', automatic: true }, { sessionId: 's1', text: 'from the owner' }])
   })
 
+  it('names the sender while a message waits, and tells it when DSH cannot load the receiver', async () => {
+    const h = await harness(false)
+    h.store.add('s2', 'from the owner', h.state.now)
+    expect(h.store.relay('s1', 's2', 'The build is green.')).toBe('waiting')
+    expect(h.store.list('s2')).toMatchObject([{ text: 'from the owner' }, { text: 'The build is green.', from: 's1', waiting: true }])
+    h.store.abandon('s2')
+    expect(h.store.list('s2')).toEqual([])
+    h.state.live = true
+    expect(h.store.tick()).toBe(1)
+    expect(h.delivered).toEqual([{ sessionId: 's1', text: expect.stringContaining('was not delivered'), automatic: true }])
+  })
+
   it('passes on a message of another session, also after a restart, with its sender', async () => {
     const h = await harness()
     const got: unknown[] = []
