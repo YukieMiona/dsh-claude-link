@@ -2279,6 +2279,11 @@ export class ClaudeSupervisor {
     return () => { this.#turnModelListeners.delete(listener) }
   }
 
+  #endActive(entry: SupervisorEntry): void {
+    entry.active = undefined
+    this.#turnModelChanged(entry.sessionId)
+  }
+
   #turnModelChanged(sessionId: string): void {
     for (const listener of this.#turnModelListeners) listener(sessionId)
   }
@@ -2753,7 +2758,7 @@ export class ClaudeSupervisor {
       }, timing)
     } catch (error) {
       active.output.fail(error)
-      entry.active = undefined
+      this.#endActive(entry)
       if (this.#entries.get(sessionId) === entry) this.#entries.delete(sessionId)
       await this.#disposeEntry(entry, 'turn start failed')
       throw error
@@ -2774,7 +2779,7 @@ export class ClaudeSupervisor {
         phase: 'failed',
         title: 'Claude Code turn cancelled before submission',
       })
-      entry.active = undefined
+      this.#endActive(entry)
       if (this.#entries.get(sessionId) === entry && (!abortDuringAdmission || createdForRequest === undefined)) {
         entry.state = 'idle'
         entry.lastUsedAt = Date.now()
@@ -4700,7 +4705,7 @@ export class ClaudeSupervisor {
         phase: 'failed',
         title: 'Claude Code turn cancelled',
       })
-      entry.active = undefined
+      this.#endActive(entry)
       entry.state = 'idle'
       this.#saveRecovery(entry)
       entry.lastUsedAt = Date.now()
@@ -4802,8 +4807,7 @@ export class ClaudeSupervisor {
     if (active.signal !== undefined && active.abortListener !== undefined) {
       active.signal.removeEventListener('abort', active.abortListener)
     }
-    entry.active = undefined
-    this.#turnModelChanged(entry.sessionId)
+    this.#endActive(entry)
     entry.state = 'idle'
     this.#saveRecovery(entry)
     entry.lastUsedAt = Date.now()
@@ -5289,7 +5293,7 @@ export class ClaudeSupervisor {
       if (active.signal !== undefined && active.abortListener !== undefined) {
         active.signal.removeEventListener('abort', active.abortListener)
       }
-      entry.active = undefined
+      this.#endActive(entry)
       entry.state = 'idle'
       this.#saveRecovery(entry)
       entry.lastUsedAt = Date.now()
@@ -5357,7 +5361,7 @@ export class ClaudeSupervisor {
         detail: error,
       })
       active.output.fail(failure)
-      entry.active = undefined
+      this.#endActive(entry)
     } else {
       entry.state = 'disconnected'
     }

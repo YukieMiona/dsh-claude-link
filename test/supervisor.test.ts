@@ -3275,9 +3275,12 @@ describe('Claude supervisor', () => {
     const owner = fakeAgent()
     const runtime = supervisor(transport.create)
     const output = await runtime.runTurn({ agent: owner.agent, prompt: 'hello' })
+    const reported: unknown[] = []
+    runtime.subscribeTurnModel(id => { reported.push(runtime.turnModel(id)) })
     transport.queries[0]!.fail(new Error('startup failed'))
     await expect(collect(output)).rejects.not.toBeInstanceOf(ClaudeOutcomeUnknownError)
     expect(runtime.snapshots()).toHaveLength(0)
+    await vi.waitFor(() => expect(reported).toEqual([undefined]))
     await runtime.dispose()
   })
 
