@@ -52,13 +52,16 @@ describe('a message to another session', () => {
   it('joins the running turn, while the words of the owner wait for the next one', () => {
     const calls: [string, unknown][] = []
     const agent = {
+      status: 'running',
       followup: (message: { source: { kind: string } }) => { calls.push(['followup', message.source.kind]) },
       steer: (message: { source: { kind: string } }) => { calls.push(['steer', message.source.kind]) },
-    } as never
-    deliverScheduledSend(agent, 'hello', false, 'session-a')
-    deliverScheduledSend(agent, 'hello', false)
-    deliverScheduledSend(agent, 'hello', true)
-    expect(calls).toEqual([['steer', 'agent-message'], ['followup', 'user'], ['followup', 'claude-notice']])
+    }
+    deliverScheduledSend(agent as never, 'hello', false, 'session-a')
+    deliverScheduledSend(agent as never, 'hello', false)
+    deliverScheduledSend(agent as never, 'hello', true)
+    agent.status = 'idle'
+    deliverScheduledSend(agent as never, 'hello', false, 'session-a')
+    expect(calls).toEqual([['steer', 'agent-message'], ['followup', 'user'], ['followup', 'claude-notice'], ['followup', 'agent-message']])
   })
 
   it('is read as a notice that the sender cannot end', () => {

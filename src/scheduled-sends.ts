@@ -64,12 +64,13 @@ export function scheduledSendMessage(text: string, automatic: boolean, from?: st
 }
 
 /** Put a send into a loaded session. A message of another session's agent joins
- *  the turn that runs, as the Host's own agent messages do; the words of the
- *  owner and of a script wait for the next turn. */
-export function deliverScheduledSend(agent: Pick<Agent, 'followup' | 'steer'>, text: string, automatic: boolean, from?: string): void {
+ *  the turn that runs, as the Host's own agent messages do. Each other send
+ *  opens a turn or waits for one: only then the Host prepares the worktree,
+ *  and what the owner left in the queue goes first. */
+export function deliverScheduledSend(agent: Pick<Agent, 'followup' | 'steer' | 'status'>, text: string, automatic: boolean, from?: string): void {
   const message = scheduledSendMessage(text, automatic, from)
-  if (from === undefined) agent.followup(message)
-  else agent.steer(message)
+  if (from !== undefined && agent.status === 'running') agent.steer(message)
+  else agent.followup(message)
 }
 
 export type ScheduledSendDelivery = 'sent' | 'unavailable'
