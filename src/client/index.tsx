@@ -15,9 +15,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import { claudeActivityStepDefinition, claudeCallDefinition, claudeCompactionDefinition, claudeProseDefinition, claudeRecapDefinition, claudeTurnDefinition, watchClaudeProse } from './conversation-sidecar.ts'
+import { claudeActivityStepDefinition, claudeCallDefinition, claudeCompactionDefinition, claudeProseDefinition, claudeRecapDefinition, claudeRelayDefinition, claudeTurnDefinition, watchClaudeProse } from './conversation-sidecar.ts'
 import { ClaudeActivityTail, type ClaudeActivityTailInjected } from './ClaudeActivityTail.tsx'
-import { ClaudeActivityNode, ClaudeCallNode, ClaudeProseNode, type ClaudeActivityNodeInjected } from './ClaudeActivityNode.tsx'
+import { ClaudeActivityNode, ClaudeCallNode, ClaudeProseNode, ClaudeRelayNode, type ClaudeActivityNodeInjected } from './ClaudeActivityNode.tsx'
 import { CLAUDE_TOOL_ROWS, ClaudeToolRow } from './ClaudeToolRow.tsx'
 import { ClaudeRecapNode } from './ClaudeRecapNode.tsx'
 import { watchAwayRecap } from './away-recap.ts'
@@ -308,6 +308,7 @@ export function apply(ctx: Context): void {
     ctx.effect(() => uiConversation.events.register(claudeCallDefinition), 'dsh-claude: plugin-drawn calls in call order')
     ctx.effect(() => uiConversation.events.register(claudeCompactionDefinition(() => t('compactionFailed'))), 'dsh-claude: compaction progress')
     ctx.effect(() => uiConversation.events.register(claudeRecapDefinition), 'dsh-claude: away recap line')
+    ctx.effect(() => uiConversation.events.register(claudeRelayDefinition), 'dsh-claude: incoming session message')
   }
   // The transcript node is always registered. Which renderer actually draws a
   // step is decided from the step's own records, not from a Client-side copy
@@ -383,6 +384,11 @@ export function apply(ctx: Context): void {
     key: 'claude-recap',
     locale: namespace,
   }, ClaudeRecapNode))
+  ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+    name: 'conversation.chat.node',
+    key: 'claude-relay',
+    locale: namespace,
+  }, ClaudeRelayNode))
   ctx.slots.inject('tool.call.toolview', function* () {
     for (const key of Object.keys(CLAUDE_TOOL_ROWS)) yield ctx.slots.register({ name: 'tool.call.toolview', key, locale: namespace }, ClaudeToolRow)
   })

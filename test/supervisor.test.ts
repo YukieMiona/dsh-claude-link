@@ -31,7 +31,8 @@ import { deriveTeam } from '../src/client/team.ts'
 import { teammateTranscript } from '../src/client/conversation-sidecar.ts'
 import { openPage, paragraphs, type LogEvent } from './turn-tail-page.tsx'
 import type { ClaudeActivityInput } from '../src/events.ts'
-import { COMPACTION_RECORD_TYPE, LATE_ORDINAL_BASE, PROSE_RECORD_TYPE, type ClaudeRenderMode } from '../src/constants.ts'
+import { COMPACTION_RECORD_TYPE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, PROSE_RECORD_TYPE, type ClaudeRenderMode } from '../src/constants.ts'
+import { noticeText } from '../src/prompt-sources.ts'
 import {
   CLAUDE_INTERRUPT_TIMEOUT_MS,
   CLAUDE_METADATA_TIMEOUT_MS,
@@ -3839,6 +3840,29 @@ describe('Claude supervisor', () => {
     // so a row is the only place the reader's words land in their own position.
     const rows = (await projection(runtime)).activities.filter(activity => activity.kind === 'steering')
     expect(rows.map(row => row.summary)).toEqual(['change of plan'])
+    await runtime.dispose()
+  })
+
+  it.each(['native', 'plugin'] as const)('sends a relay once and leaves its display to one renderer: %s', async renderMode => {
+    const transport = factory()
+    const { agent } = fakeAgent()
+    const runtime = supervisor(transport.create, 4, 60_000, undefined, renderMode)
+    const output = await runtime.runTurn({ agent, prompt: 'Sort samples.', renderMode })
+    const query = transport.queries[0]!
+    query.push(init())
+    const input = query.input[Symbol.asyncIterator]()
+    await input.next()
+    const relayText = 'Check the blue sample.'
+    const prompt = noticeText('agent-message', relayText, 'session-fern')
+    expect(runtime.nativeTurn(agent.id)).toBe(renderMode === 'native')
+    expect(runtime.deliverSteering(agent.id, prompt, ['relay-1'], { relayText })).toBe('delivered')
+    expect(runtime.wasSteered(agent.id, 'relay-1')).toBe(true)
+    const sent = await input.next()
+    expect(sent.value?.message.content).toBe(prompt)
+    query.push({ ...result('Sorted.') as object, user_message_uuid: sent.value?.uuid, queued_turn_count: 0 } as SDKMessage)
+    await collect(output)
+    const rows = (await projection(runtime)).activities.filter(activity => activity.kind === 'steering')
+    expect(rows.map(row => [row.title, row.summary])).toEqual(renderMode === 'native' ? [] : [[PEER_MESSAGE_TITLE, relayText]])
     await runtime.dispose()
   })
 

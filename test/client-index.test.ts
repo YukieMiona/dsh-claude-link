@@ -170,11 +170,12 @@ describe('Claude client slot registration', () => {
     const captured = conversationCapture()
     apply(captured.ctx as never)
 
-    expect(captured.definitions.map(definition => definition.kind)).toEqual(['claudeCode', 'claude-activity-step', 'claude-prose', 'claude-call', 'claude-compaction', 'claude-recap'])
+    expect(captured.definitions.map(definition => definition.kind)).toEqual(['claudeCode', 'claude-activity-step', 'claude-prose', 'claude-call', 'claude-compaction', 'claude-recap', 'claude-relay'])
     expect(captured.registrations.some(entry => entry.key === 'claude-activity-step')).toBe(true)
     expect(captured.registrations.some(entry => entry.key === 'claude-prose')).toBe(true)
     expect(captured.registrations.some(entry => entry.key === 'claude-call')).toBe(true)
     expect(captured.registrations.some(entry => entry.key === 'claude-recap')).toBe(true)
+    expect(captured.registrations.some(entry => entry.key === 'claude-relay')).toBe(true)
     expect(captured.registrations.some(entry => entry.name === 'conversation.chat.turnTail')).toBe(true)
   })
 
@@ -219,7 +220,7 @@ describe('Claude client slot registration', () => {
 
     apply(ctx as never)
 
-    expect(definitions).toHaveLength(6)
+    expect(definitions).toHaveLength(7)
   })
 
   it('stacks the dock as comments, queue dock, then repository status', () => {

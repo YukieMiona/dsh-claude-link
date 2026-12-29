@@ -222,6 +222,22 @@ function steeringTitle(title: string | undefined): 'peerMessage' | 'planFeedback
   return title === PLAN_FEEDBACK_TITLE ? 'planFeedbackMessage' : 'steeredMessage'
 }
 
+/** A session relay uses the same disclosure as a peer message in the transcript. */
+export function ClaudeRelayNode({ node, t }: Pick<ChatNodeViewProps<'claude-relay'>, 'node'> & { t: Translate }) {
+  ensureActivityCss()
+  const { location } = node
+  const row: ClaudeActivityChatData = {
+    activity: {
+      turn: location.kind === 'step' || location.kind === 'turn' ? location.turn.turn : 0,
+      step: location.kind === 'step' ? location.step.step : 0,
+      ordinal: node.anchorSeq, kind: 'steering', phase: 'completed', title: PEER_MESSAGE_TITLE, summary: node.data.text,
+    },
+    running: false,
+    subcalls: [],
+  }
+  return <div className="dsh-claude-flow"><ActivityRow row={row} t={t} /></div>
+}
+
 function ActivityRow({ row, t }: { row: ClaudeActivityChatData; t: Translate }) {
   const { activity, running, subcalls } = row
   const [open, setOpen] = useState(false)
@@ -246,7 +262,7 @@ function ActivityRow({ row, t }: { row: ClaudeActivityChatData; t: Translate }) 
       open={open}
       expandable={expandable}
       expandOnRowClick
-      keepContentWhenOpen
+      keepContentWhenOpen={activity.title !== PEER_MESSAGE_TITLE}
       onToggle={() => setOpen(value => !value)}
       collapsedContent={(
         <>

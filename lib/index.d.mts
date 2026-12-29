@@ -987,6 +987,8 @@ declare class ClaudeSupervisor {
    *  While the turn waits on background tasks, the result settles it. */
   responseEnd(sessionId: string): Promise<void> | undefined;
   canSteer(sessionId: string): boolean;
+  /** A setting change affects the next turn. Use the renderer that accepted the input. */
+  nativeTurn(sessionId: string): boolean;
   /** Start the schedules an earlier run saved.
    *
    *  A session with crons gets its process back (Claude Code restores the
@@ -1017,8 +1019,10 @@ declare class ClaudeSupervisor {
   deliverSteering(sessionId: string, prompt: SDKUserMessage['message']['content'],
   /** The DSH messages this prompt carries, so a later step does not send them again. */
   messageIds?: readonly string[],
-  /** Whether the prompt holds only DSH notices (a subagent finished). */
-  notice?: boolean): ClaudeSteeringOutcome;
+  /** A notice can carry the original session message for the plugin transcript. */
+  notice?: boolean | {
+    readonly relayText: string;
+  }): ClaudeSteeringOutcome;
   /** Whether the Claude this session runs now has the DSH message
    *  `messageId` (steered into a turn, or sent as a turn's prompt), or must
    *  never get it (the label of a scheduled follow-up whose turn ran). */

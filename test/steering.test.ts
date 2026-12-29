@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { mountClaudeSteering, mountLateStepInputs } from '../src/steering.ts'
+import { sessionMessageSource } from '../src/relay-source.ts'
 import type { ClaudeSteeringOutcome } from '../src/supervisor.ts'
 
 type InboxListener = (payload: { agent: Agent; message: UserMessage }) => void
@@ -112,6 +113,26 @@ describe('steering bridge', () => {
       expect.objectContaining({ id: 'message-1' }),
       { surfaceOp: 'append' },
     )
+  })
+
+  it('marks only a delivered relay for a visible row and gives Claude one guarded prompt', async () => {
+    const source = sessionMessageSource('session-fern')
+    const message = { ...userMessage('Use the blue sample.'), source } as unknown as UserMessage
+    const agent = fakeAgent([message])
+    const deliverSteering = vi.fn(() => 'delivered' as const)
+    const { insert } = mount({ canSteer: () => true, deliverSteering }, true)
+    insert({ agent, message })
+    await settle()
+    expect(deliverSteering).toHaveBeenCalledTimes(1)
+    expect(deliverSteering.mock.calls[0]).toEqual(expect.arrayContaining([
+      '<dsh-notice source="agent-message" from="session-fern">\nThis notice comes from DSH, not from the owner.\nUse the blue sample.\n</dsh-notice>',
+      ['message-1'],
+    ]))
+    expect(agent.session.append).toHaveBeenCalledExactlyOnceWith('user/message', {
+      ...message, source: { ...source, steered: true },
+    }, { surfaceOp: 'append' })
+    expect(message.source).not.toHaveProperty('steered')
+    expect(agent.inbox.nextStep).toHaveLength(0)
   })
 
   it('does not record a message it could not deliver', async () => {
@@ -418,6 +439,15 @@ describe('input between Claude steps', () => {
 
   const ids = (decision: Decision) => decision.kind === 'enter' ? decision.messages.map(message => message.id) : decision.kind
 
+  it('marks a relay that a later step takes after Claude ended its turn, and not one that opens a turn', async () => {
+    const source = sessionMessageSource('session-fern')
+    const message = { ...userMessage('Late.', 'relay-late'), source } as unknown as UserMessage
+    const { agent } = stepAgent()
+    const { preStep } = mountStep({ holds: false })
+    expect(await preStep(agent, [message], 2)).toEqual({ kind: 'enter', messages: [{ ...message, source: { ...source, steered: true } }, context] })
+    expect(await preStep(agent, [message], 1)).toEqual({ kind: 'enter', messages: [message, context] })
+  })
+
   it('leaves the first step of a turn alone when the adapter holds no Claude steps', async () => {
     const { agent, nextTurn } = stepAgent()
     const { preStep, deliverSteering, dropSteps } = mountStep({ holds: false })
@@ -519,6 +549,21 @@ describe('input between Claude steps', () => {
     const { preStep } = mountStep({ holds: false })
     expect(ids(await preStep(agent, [userMessage('late', 'm-1')]))).toEqual(['m-1', 'ctx-1'])
     expect(nextTurn).toEqual([])
+  })
+
+  it('marks a late relay in place only when Claude takes it in the current turn', async () => {
+    const source = sessionMessageSource('session-fern')
+    const message = { ...userMessage('Check the middle shelf.', 'relay-1'), source } as unknown as UserMessage
+    const { agent, nextTurn } = stepAgent()
+    const { preStep, deliverSteering } = mountStep({ canSteer: true })
+    const result = await preStep(agent, [userMessage('Keep going.'), message])
+    expect(ids(result)).toEqual(['message-1', 'relay-1', 'ctx-1'])
+    expect(deliverSteering).toHaveBeenCalledTimes(1)
+    expect(result.kind === 'enter' && result.messages[1]?.source).toEqual({ ...source, steered: true })
+    expect(message.source).not.toHaveProperty('steered')
+    const blocked = mountStep({ canSteer: false })
+    expect(ids(await blocked.preStep(agent, [message]))).toEqual(['ctx-1'])
+    expect(nextTurn).toEqual([message])
   })
 
   it('steers late input into the running Claude turn, and the step draws it', async () => {
