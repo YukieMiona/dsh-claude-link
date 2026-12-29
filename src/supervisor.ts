@@ -26,7 +26,7 @@ import { AsyncQueue } from './async-queue.ts'
 import { terminalCommand } from './claude-setup.ts'
 import { signInHelp } from './setup-help.ts'
 import { isGatewayModel } from './magpie.ts'
-import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, SESSION_MESSAGE_TOOLS, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode } from './constants.ts'
+import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, SESSION_MESSAGE_TOOLS, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode, type ClaudeTurnModel } from './constants.ts'
 import {
   currentClaudeActivityCursor,
   latestTurnStarted,
@@ -1095,6 +1095,7 @@ export class ClaudeSupervisor {
    *  best-effort metadata can still enter the serialized path and fail. */
   readonly #turnAdmissions: TurnAdmission[] = []
   readonly #processWaitListeners = new Set<(sessionId: string) => void>()
+  readonly #turnModelListeners = new Set<(sessionId: string) => void>()
   readonly #metadataAdmissions = new Set<MetadataAdmission>()
   #admissionDrainScheduled = false
   /** Prevent a capacity change between a failed attempt and parking the head
@@ -2211,6 +2212,7 @@ export class ClaudeSupervisor {
   runTurn(request: ClaudeTurnRequest): Promise<AsyncIterable<ClaudeTurnStreamEvent>> {
     const interruption = this.#interruptions.get(request.agent.id as string)
     if (interruption !== undefined) return interruption.then(() => this.runTurn(request))
+    this.#turnModelChanged(request.agent.id as string)
     return new Promise((resolve, reject) => {
       let complete: (() => void) | undefined
       const completion = new Promise<void>(done => { complete = done })
@@ -2261,6 +2263,29 @@ export class ClaudeSupervisor {
   subscribeProcessWait(listener: (sessionId: string) => void): () => void {
     this.#processWaitListeners.add(listener)
     return () => { this.#processWaitListeners.delete(listener) }
+  }
+
+  /** The model and the effort of the turn that runs; undefined between turns. */
+  turnModel(sessionId: string): ClaudeTurnModel | undefined {
+    const entry = this.#entries.get(sessionId)
+    // A stopped turn has ended on the page, while the CLI can take seconds to confirm it.
+    if (entry?.active === undefined || entry.active.aborted) return undefined
+    return { model: entry.model, ...(entry.thinkingMode === undefined ? {} : { effort: entry.thinkingMode }) }
+  }
+
+  /** Calls back when a turn is asked for, when it has its process, and when it ends. */
+  subscribeTurnModel(listener: (sessionId: string) => void): () => void {
+    this.#turnModelListeners.add(listener)
+    return () => { this.#turnModelListeners.delete(listener) }
+  }
+
+  #endActive(entry: SupervisorEntry): void {
+    entry.active = undefined
+    this.#turnModelChanged(entry.sessionId)
+  }
+
+  #turnModelChanged(sessionId: string): void {
+    for (const listener of this.#turnModelListeners) listener(sessionId)
   }
 
   #setProcessWait(admission: TurnAdmission, wait: ClaudeProcessWait | undefined): void {
@@ -2711,6 +2736,7 @@ export class ClaudeSupervisor {
       })
     }
     entry.active = active
+    this.#turnModelChanged(sessionId)
     entry.state = 'running'
     entry.lastUsedAt = Date.now()
     // The guess was at this prompt; it has been answered.
@@ -2732,7 +2758,7 @@ export class ClaudeSupervisor {
       }, timing)
     } catch (error) {
       active.output.fail(error)
-      entry.active = undefined
+      this.#endActive(entry)
       if (this.#entries.get(sessionId) === entry) this.#entries.delete(sessionId)
       await this.#disposeEntry(entry, 'turn start failed')
       throw error
@@ -2753,7 +2779,7 @@ export class ClaudeSupervisor {
         phase: 'failed',
         title: 'Claude Code turn cancelled before submission',
       })
-      entry.active = undefined
+      this.#endActive(entry)
       if (this.#entries.get(sessionId) === entry && (!abortDuringAdmission || createdForRequest === undefined)) {
         entry.state = 'idle'
         entry.lastUsedAt = Date.now()
@@ -4679,7 +4705,7 @@ export class ClaudeSupervisor {
         phase: 'failed',
         title: 'Claude Code turn cancelled',
       })
-      entry.active = undefined
+      this.#endActive(entry)
       entry.state = 'idle'
       this.#saveRecovery(entry)
       entry.lastUsedAt = Date.now()
@@ -4781,7 +4807,7 @@ export class ClaudeSupervisor {
     if (active.signal !== undefined && active.abortListener !== undefined) {
       active.signal.removeEventListener('abort', active.abortListener)
     }
-    entry.active = undefined
+    this.#endActive(entry)
     entry.state = 'idle'
     this.#saveRecovery(entry)
     entry.lastUsedAt = Date.now()
@@ -5222,6 +5248,7 @@ export class ClaudeSupervisor {
     if (active === undefined || entry.state === 'interrupting') return
     entry.state = 'interrupting'
     active.aborted = true
+    this.#turnModelChanged(entry.sessionId)
     // Before the output ends: the Host writes step/end as soon as the stream
     // finishes, and an open tool row under it breaks the next load.
     this.#writeSegment(active)
@@ -5266,7 +5293,7 @@ export class ClaudeSupervisor {
       if (active.signal !== undefined && active.abortListener !== undefined) {
         active.signal.removeEventListener('abort', active.abortListener)
       }
-      entry.active = undefined
+      this.#endActive(entry)
       entry.state = 'idle'
       this.#saveRecovery(entry)
       entry.lastUsedAt = Date.now()
@@ -5334,7 +5361,7 @@ export class ClaudeSupervisor {
         detail: error,
       })
       active.output.fail(failure)
-      entry.active = undefined
+      this.#endActive(entry)
     } else {
       entry.state = 'disconnected'
     }

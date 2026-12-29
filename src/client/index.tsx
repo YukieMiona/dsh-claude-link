@@ -24,6 +24,7 @@ import { watchAwayRecap } from './away-recap.ts'
 import { backgroundToolCall } from './background-task-api.ts'
 import { fileExists, sessionFileAddress, sessionFiles, type FileMentionSource, type FileStat } from './file-mentions.ts'
 import { ClaudeCodeSettings, startClientSettings, type ClaudeCodeSettingsInjected, type PluginConfigForm } from './ClaudeCodeSettings.tsx'
+import { ClaudeNextTurnHint, type ClaudeNextTurnHintInjected, type ModelDirectoryStore } from './ClaudeNextTurnHint.tsx'
 import { ClaudeQuotaAlert, type ClaudeQuotaAlertInjected } from './ClaudeQuotaAlert.tsx'
 import { hostCallSignal } from './plugin-transport.ts'
 import { PLUGIN_PACKAGE_NAME } from '../constants.ts'
@@ -625,6 +626,19 @@ ${error.stack ?? ''}`
     locale: namespace,
     inject: (): ClaudeQuotaAlertInjected => ({ t }),
   }, ClaudeQuotaAlert))
+  if (sessions !== undefined) ctx.inject(['modelDirectories'], inner => {
+    const directories = inner.get('modelDirectories') as { directoryFor?: (sessionId: string) => { readonly store: ModelDirectoryStore } } | undefined
+    inner.slots.inject('conversation.composer.dock', () => inner.slots.register({
+      name: 'conversation.composer.dock',
+      id: 'claude-next-turn-hint',
+      order: -0.4,
+      locale: namespace,
+      inject: (sessionId: string): ClaudeNextTurnHintInjected => {
+        const directory = directories?.directoryFor?.(sessionId).store
+        return { t, ...(directory === undefined ? {} : { directory }) }
+      },
+    }, ClaudeNextTurnHint))
+  })
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',
     id: 'claude-repository-status',
