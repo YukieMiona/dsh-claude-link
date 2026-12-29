@@ -154,4 +154,19 @@ describe('a subagent call', () => {
     await act(async () => { root.unmount() })
     host.remove()
   })
+
+  it('leaves an opened group open when a subagent joins it', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const read: ClaudeTranscriptTool = { toolUseId: 'read-1', toolName: 'Read', description: 'Read a.ts', subcalls: [], phase: 'completed' }
+    await act(async () => { root.render(<ClaudeTranscriptToolGroup t={t} tools={[read]} />) })
+    await act(async () => { host.querySelector<HTMLElement>('.dsh-claude-flow-title')!.click() })
+    expect(host.querySelector('.dsh-claude-tool-list')).not.toBeNull()
+    await act(async () => { root.render(<ClaudeTranscriptToolGroup t={t} tools={[read, { ...read, toolUseId: 'call-1', toolName: 'Agent' }]} />) })
+    expect(host.querySelector('.dsh-claude-tool-list')).not.toBeNull()
+    await act(async () => { root.unmount() })
+    host.remove()
+  })
 })

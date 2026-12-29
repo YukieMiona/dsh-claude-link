@@ -603,7 +603,7 @@ function SubagentRow({ tool, t }: { tool: ClaudeTranscriptTool; t: Translate }) 
 }
 
 export function ClaudeTranscriptToolGroup({
-  tools,
+  tools: all,
   additions,
   deletions,
   files: _files,
@@ -618,56 +618,48 @@ export function ClaudeTranscriptToolGroup({
   onBackground?: (toolUseId: string) => Promise<string>
 }) {
   const [open, setOpen] = useState(false)
+  const subagents = all.filter(tool => TASK_TOOL_NAMES.has(tool.toolName))
+  const tools = subagents.length === 0 ? all : all.filter(tool => !TASK_TOOL_NAMES.has(tool.toolName))
   const failed = tools.some(tool => tool.isError === true || tool.phase === 'failed')
   const running = tools.some(tool => tool.phase === 'started' || tool.phase === 'updated')
   const summary = tools.length === 1 ? t('usedTool') : t('usedTools', { count: tools.length })
   const hasDiff = additions !== undefined || deletions !== undefined
-  const subagents = tools.filter(tool => TASK_TOOL_NAMES.has(tool.toolName))
-  if (subagents.length > 0) {
-    const others = tools.filter(tool => !TASK_TOOL_NAMES.has(tool.toolName))
-    return (
-      <>
-        {others.length === 0 ? null : (
-          <ClaudeTranscriptToolGroup tools={others} t={t}
-            {...(additions === undefined ? {} : { additions })}
-            {...(deletions === undefined ? {} : { deletions })}
-            {...(onBackground === undefined ? {} : { onBackground })} />
-        )}
-        {subagents.map(tool => <SubagentRow key={tool.toolUseId} tool={tool} t={t} />)}
-      </>
-    )
-  }
+  const subagentRows = subagents.map(tool => <SubagentRow key={tool.toolUseId} tool={tool} t={t} />)
+  if (tools.length === 0) return <>{subagentRows}</>
   const sent = tools.map(tool => ({ tool, message: sentMessage(tool) }))
   if (sent.every(({ message }) => message !== undefined)) {
-    return <>{sent.map(({ tool, message }) => <SentMessageRow key={tool.toolUseId} tool={tool} {...message!} t={t} />)}</>
+    return <>{sent.map(({ tool, message }) => <SentMessageRow key={tool.toolUseId} tool={tool} {...message!} t={t} />)}{subagentRows}</>
   }
   return (
-    <div className="dsh-claude-tool-group-native">
-      <DisclosureRow
-        rowClassName="dsh-claude-flow-row"
-        leadingClassName="dsh-claude-flow-leading"
-        titleClassName="dsh-claude-flow-title"
-        chevronClassName="dsh-claude-flow-chevron"
-        icon={failed ? <StateDot state="error" /> : running ? <StateDot state="ongoing" /> : <IconApiOutlineRegular size={14} />}
-        title={summary}
-        open={open}
-        expandable
-        expandOnRowClick
-        keepContentWhenOpen
-        onToggle={() => setOpen(value => !value)}
-        collapsedContent={hasDiff ? (
-          <span className="dsh-claude-tool-stats">
-            <span className="dsh-claude-diff-add">+{additions ?? 0}</span>
-            <span className="dsh-claude-diff-delete">−{deletions ?? 0}</span>
-          </span>
-        ) : undefined}
-      />
-      {open ? (
-        <div className="dsh-claude-tool-list">
-          {tools.map(tool => <ClaudeTranscriptToolItem key={tool.toolUseId} tool={tool} t={t} {...(onBackground === undefined ? {} : { onBackground })} />)}
-        </div>
-      ) : null}
-    </div>
+    <>
+      <div className="dsh-claude-tool-group-native">
+        <DisclosureRow
+          rowClassName="dsh-claude-flow-row"
+          leadingClassName="dsh-claude-flow-leading"
+          titleClassName="dsh-claude-flow-title"
+          chevronClassName="dsh-claude-flow-chevron"
+          icon={failed ? <StateDot state="error" /> : running ? <StateDot state="ongoing" /> : <IconApiOutlineRegular size={14} />}
+          title={summary}
+          open={open}
+          expandable
+          expandOnRowClick
+          keepContentWhenOpen
+          onToggle={() => setOpen(value => !value)}
+          collapsedContent={hasDiff ? (
+            <span className="dsh-claude-tool-stats">
+              <span className="dsh-claude-diff-add">+{additions ?? 0}</span>
+              <span className="dsh-claude-diff-delete">−{deletions ?? 0}</span>
+            </span>
+          ) : undefined}
+        />
+        {open ? (
+          <div className="dsh-claude-tool-list">
+            {tools.map(tool => <ClaudeTranscriptToolItem key={tool.toolUseId} tool={tool} t={t} {...(onBackground === undefined ? {} : { onBackground })} />)}
+          </div>
+        ) : null}
+      </div>
+      {subagentRows}
+    </>
   )
 }
 
