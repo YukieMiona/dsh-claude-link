@@ -5,7 +5,7 @@ import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { editDiffs, fileEdit, inputString, type EditDiff, type FileEdit } from '../file-edit.ts'
 import { TRUNCATED, isWorkflowAgentParent, type ClaudeActivityEvent, type ClaudeActivityPhase, type ClaudeTaskInfo, type ClaudeTaskStatus, type ClaudeUsage, type ClaudeWorkflowProgress } from '../events.ts'
 import { API_RETRY_TITLE, CALL_RECORD_TYPE, COMPACTION_FLOW_PREFIX, COMPACTION_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE, RECAP_RECORD_TYPE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
-import { relayText } from '../prompt-sources.ts'
+import { relayText } from '../relay-source.ts'
 import { isProjectedTaskActivity } from './task-projection.ts'
 import { turnCutShort, turnEndedEarly, type ClaudeEarlyEnd } from './undrawn-prose.ts'
 

@@ -23,26 +23,6 @@ export function peerTurnSource(sender: string) {
   return { kind: 'agent-message', form: 'relay', senderSessionId: sender, openedBy: CLAUDE_TURN_SOURCE } as const
 }
 
-const SESSION_MESSAGE_ORIGIN = 'message-session'
-
-/** A message that the agent of another session sent with this plugin's tool
- *  (message-session.ts). Claude reads it as a notice. */
-export function sessionMessageSource(sender: string) {
-  return { kind: 'agent-message', form: 'relay', senderSessionId: sender, sentWith: SESSION_MESSAGE_ORIGIN } as const
-}
-
-/** Whether another session sent this message with this plugin's tool. */
-export function isSessionMessage(message: SourcedMessage): boolean {
-  return message.role === 'user' && kindOf(message) === 'agent-message'
-    && (message.source as { sentWith?: unknown }).sentWith === SESSION_MESSAGE_ORIGIN
-}
-
-/** Plain text for the received row. The notice envelope belongs only to the model input. */
-export function relayText(message: SourcedMessage & { readonly content: readonly { type: string; text?: unknown }[] }): string | undefined {
-  if (!isSessionMessage(message) || (message.source as { form?: unknown }).form !== 'relay') return undefined
-  return message.content.flatMap(block => block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('\n')
-}
-
 /** A message a script asked this plugin to send (`automatic` of the
  *  scheduled-send route). */
 export const CLAUDE_NOTICE_SOURCE = 'claude-notice'

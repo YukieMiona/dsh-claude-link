@@ -7,7 +7,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { CLAUDE_SCHEDULED_SEND_PATH } from './constants.ts'
 import { registerPluginRoute, type PluginRouteIo } from './http.ts'
-import { CLAUDE_NOTICE_SOURCE, sessionMessageSource } from './prompt-sources.ts'
+import { CLAUDE_NOTICE_SOURCE } from './prompt-sources.ts'
+import { sessionMessageSource } from './relay-source.ts'
 
 /** A message the user asked to have sent to a session later.
  *

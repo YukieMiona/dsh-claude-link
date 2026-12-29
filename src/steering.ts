@@ -3,7 +3,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import { resolveDirectUserPrompt, resolveInputs } from './adapter.ts'
-import { isNoticeMessage, isPromptMessage, isSessionMessage, relayText } from './prompt-sources.ts'
+import { isNoticeMessage, isPromptMessage } from './prompt-sources.ts'
+import { isSessionMessage, relayText } from './relay-source.ts'
 import type { ClaudeSupervisor } from './supervisor.ts'
 
 /** Mark only the logged copy. A relay returned to the inbox can still open a turn. */

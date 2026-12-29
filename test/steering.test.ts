@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { mountClaudeSteering, mountLateStepInputs } from '../src/steering.ts'
-import { sessionMessageSource } from '../src/prompt-sources.ts'
+import { sessionMessageSource } from '../src/relay-source.ts'
 import type { ClaudeSteeringOutcome } from '../src/supervisor.ts'
 
 type InboxListener = (payload: { agent: Agent; message: UserMessage }) => void
