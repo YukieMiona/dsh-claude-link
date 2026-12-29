@@ -1,4 +1,5 @@
 import { Context } from '@deepseek-ai/cordis'
+import { listenTools } from './listen.ts'
 import { messageSessionTools } from './message-session.ts'
 import { createDshToolBridge, dshToolCaller, type DshToolRegistry } from './dsh-tool-bridge.ts'
 import { dirname, join } from 'node:path'
@@ -406,7 +407,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     knows: isClaudeSession,
     send: (from, to, text) => scheduledSends.relay(from, to, text),
   })
-  const supervisor = new ClaudeSupervisor({
+  const hearingTools = gateway === undefined ? () => [] : listenTools({ gateway, model: sessionId => supervisor.runningModel(sessionId) })
+  const supervisor: ClaudeSupervisor = new ClaudeSupervisor({
     runtime: subprocess,
     regionGate,
     // Approvals push from the Host's approval events, for every session.
@@ -426,7 +428,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       // A Host whose tool registry cannot list a session's tools leaves the
       // bridge empty; say so in the log instead of failing the session.
       message => { ctx.logger.warn(message) },
-      messageTools(sessionId),
+      [...messageTools(sessionId), ...hearingTools(sessionId)],
     ),
     // Claude's task list mirrored into the Timeline tree (timeline-sync.ts).
     dshToolCall: sessionId => dshToolCaller(ctx.get('tools') as DshToolRegistry | undefined, () => ctx.agents.get(sessionId as never)),

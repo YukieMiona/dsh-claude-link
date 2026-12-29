@@ -2287,6 +2287,13 @@ export class ClaudeSupervisor {
     return { model: entry.model, ...(entry.thinkingMode === undefined ? {} : { effort: entry.thinkingMode }) }
   }
 
+  /** The model of the session's Claude Code process, also between two turns: a
+   *  subagent in the background calls tools then. */
+  runningModel(sessionId: string): string | undefined {
+    const entry = this.#entries.get(sessionId)
+    return entry === undefined || entry.state === 'disposed' ? undefined : entry.model
+  }
+
   /** Calls back when a turn is asked for, when it has its process, and when it ends. */
   subscribeTurnModel(listener: (sessionId: string) => void): () => void {
     this.#turnModelListeners.add(listener)

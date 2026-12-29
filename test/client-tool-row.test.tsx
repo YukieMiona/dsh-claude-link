@@ -22,6 +22,7 @@ describe('the row of a Claude Code tool that DSH has no card for', () => {
     expect(row(started('TaskCreate', { subject: 'Check the build', description: 'long text' }))).toBe('New task Check the build')
     expect(row(ended('TaskUpdate', { taskId: '4', status: 'completed' }, 'Updated task #4'))).toBe('Update task #4 · Completed')
     expect(row(ended('ListAgents', {}, 'two sessions'))).toBe('List other sessions')
+    expect(row(started('mcp__dsh__listen', { file: '/tmp/a b/probe.wav', question: 'How many beeps?' }))).toBe('Listen to a sound probe.wav · How many beeps?')
   })
 
   it('names no English tool in place of a title', () => {
