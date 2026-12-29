@@ -1,10 +1,13 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { listenTools, MAX_SOUND_BYTES, soundFormat } from '../src/listen.ts'
 
-const WAV = Buffer.from('RIFF\x24\0\0\0WAVEfmt ', 'latin1')
+const chunk = (name: string, content: string) => `${name}${String.fromCharCode(content.length)}\0\0\0${content}`
+const wav = (...chunks: string[]) => Buffer.from(`RIFF\0\0\0\0WAVE${chunks.join('')}`, 'latin1')
+const WAV = wav(chunk('fmt ', '\x01'.repeat(16)), chunk('LIST', 'info'), chunk('data', '\x05\x06'))
 const MODELS = { data: [
   { id: 'auto/hears', modalities: { input: ['text', 'audio'] }, reasoning_levels: ['low', 'high'] },
   { id: 'auto/deaf', modalities: { input: ['text', 'image'] } },
@@ -83,9 +86,15 @@ describe('the tool that hears a sound file', () => {
   })
 
   it('knows the formats by their first bytes', () => {
-    const format = (...bytes: number[]) => soundFormat(Uint8Array.from(bytes))
+    const format = (...bytes: number[]) => soundFormat(Buffer.from(bytes))
     expect(soundFormat(WAV)).toBe('wav')
-    expect(soundFormat(Buffer.from('ID3\x04'))).toBe('mp3')
+    expect(soundFormat(wav('data'))).toBeUndefined()
+    expect(soundFormat(wav(chunk('note', 'only text here')))).toBeUndefined()
+    // A tag of 130 bytes, padding, then the first frame.
+    const tag = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 1, 2]), Buffer.alloc(130, 7), Buffer.from([0, 0])])
+    expect(soundFormat(Buffer.concat([tag, Buffer.from([0xff, 0xfb, 0x90, 0])]))).toBe('mp3')
+    expect(soundFormat(tag)).toBeUndefined()
+    expect(soundFormat(Buffer.from('ID3 is the name of a tag, and this is a text.'))).toBeUndefined()
     expect(format(0xff, 0xfb, 0x90, 0)).toBe('mp3')
     expect(format(0xff, 0xf3, 0x64, 0)).toBe('mp3')
     // AAC, UTF-16 text, an empty file.
@@ -100,6 +109,27 @@ describe('the tool that hears a sound file', () => {
     expect(refused.text).toContain('HTTP 429: quota used up')
     expect(refused.text).not.toContain('gateway-key')
     expect((await setup('auto/hears', () => Response.json({ output: [] })).listen(file)).failed).toBe(true)
+  })
+
+  it('gives no key back, from an answer that repeats it or from a broken key file', async () => {
+    const file = join(folder, 'probe.wav')
+    await writeFile(file, WAV)
+    const echoed = await setup('auto/hears', () => new Response('bad header Bearer gateway-key', { status: 401 })).listen(file)
+    expect(echoed.text).toContain('bad header Bearer [key]')
+    await writeFile(join(folder, 'key'), 'first-key\nsecond-key\n')
+    const { listen, requests } = setup('auto/hears')
+    const broken = await listen(file)
+    expect(broken).toMatchObject({ failed: true })
+    expect(broken.text).not.toMatch(/first-key|second-key/u)
+    expect(requests).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('does not wait for a pipe', async () => {
+    const pipe = join(folder, 'pipe.wav')
+    execFileSync('mkfifo', [pipe])
+    const { listen, sent } = setup('auto/hears')
+    expect(await listen(pipe)).toMatchObject({ failed: true })
+    expect(sent()).toEqual([])
   })
 
   it('stops with the call', async () => {

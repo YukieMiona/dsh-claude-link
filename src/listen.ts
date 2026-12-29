@@ -1,3 +1,4 @@
+import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { tool, type SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk'
@@ -13,27 +14,46 @@ const ANSWER_TIMEOUT_MS = 9 * 60_000
 
 type SoundFormat = 'wav' | 'mp3'
 
+/** A header of an MPEG layer III frame: 11 sync bits, then a bit rate and a sample rate that exist. */
+const mp3Frame = (bytes: Buffer, at: number): boolean => at + 3 < bytes.length
+  && bytes[at] === 0xff && (bytes[at + 1]! & 0xe6) === 0xe2 && (bytes[at + 1]! & 0x18) !== 0x08
+  && (bytes[at + 2]! & 0xf0) !== 0xf0 && (bytes[at + 2]! & 0xf0) !== 0 && (bytes[at + 2]! & 0x0c) !== 0x0c
+
 /** The format by content: only a sound file may leave the machine, whatever its name says. */
-export function soundFormat(bytes: Uint8Array): SoundFormat | undefined {
-  const text = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to))
-  if (text(0, 4) === 'RIFF' && text(8, 12) === 'WAVE') return 'wav'
-  if (text(0, 3) === 'ID3') return 'mp3'
-  // A frame header: 11 sync bits, layer III, and a bit rate and sample rate that exist.
-  const [first = 0, second = 0, third = 0] = bytes
-  const frame = first === 0xff && (second & 0xe6) === 0xe2 && (second & 0x18) !== 0x08
-    && (third & 0xf0) !== 0xf0 && (third & 0xf0) !== 0 && (third & 0x0c) !== 0x0c
-  return frame ? 'mp3' : undefined
+export function soundFormat(bytes: Buffer): SoundFormat | undefined {
+  if (bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WAVE') {
+    // Chunks of a name, a length and the content, padded to an even length.
+    for (let at = 12, described = false; at + 8 < bytes.length; at += 8 + bytes.readUInt32LE(at + 4) + bytes.readUInt32LE(at + 4) % 2) {
+      const name = bytes.toString('latin1', at, at + 4)
+      if (name === 'fmt ') described = true
+      if (name === 'data') return described ? 'wav' : undefined
+    }
+    return undefined
+  }
+  let start = 0
+  if (bytes.toString('latin1', 0, 3) === 'ID3') {
+    // The tag gives its length in four bytes of seven bits, and zeros can follow it.
+    const size = [...bytes.subarray(6, 10)]
+    if (size.length < 4 || size.some(byte => byte > 0x7f)) return undefined
+    start = 10 + size.reduce((sum, byte) => sum * 128 + byte, 0)
+    while (bytes[start] === 0) start += 1
+  }
+  return mp3Frame(bytes, start) ? 'mp3' : undefined
 }
 
 async function readSound(file: string): Promise<{ format: SoundFormat; data: string } | string> {
   if (!isAbsolute(file)) return 'Give the absolute path of the file.'
   try {
-    const handle = await open(file, 'r')
+    // Without a writer, a pipe would hold a plain open for ever.
+    const handle = await open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
     try {
       const stat = await handle.stat()
       if (!stat.isFile()) return `${file} is not a file.`
-      if (stat.size > MAX_SOUND_BYTES) return `${file} has ${String(stat.size)} bytes. The limit is ${String(MAX_SOUND_BYTES)}: cut the file, or make an mp3 of it.`
+      const tooLarge = (size: number) => `${file} has ${String(size)} bytes. The limit is ${String(MAX_SOUND_BYTES)}: cut the file, or make an mp3 of it.`
+      if (stat.size > MAX_SOUND_BYTES) return tooLarge(stat.size)
       const bytes = await handle.readFile()
+      // A recording can grow while it is read.
+      if (bytes.length > MAX_SOUND_BYTES) return tooLarge(bytes.length)
       const format = soundFormat(bytes)
       return format === undefined ? `${file} is not a wav or mp3 file. Convert it first.` : { format, data: bytes.toString('base64') }
     } finally {
@@ -63,7 +83,7 @@ const answerText = (answer: unknown): string => rows((answer as Json | null)?.ou
 
 export interface ListenHost {
   readonly gateway: ClaudeGateway
-  /** The model that the session's running turn uses. */
+  /** The model that the session's Claude Code runs with. */
   model(sessionId: string): string | undefined
   readonly fetcher?: typeof fetch
 }
@@ -75,35 +95,38 @@ export interface ListenHost {
  *  its own, and the answer goes back into the session as text. */
 export function listenTools(host: ListenHost): (sessionId: string) => SdkMcpToolDefinition[] {
   const request = async (path: string, signal: AbortSignal, body?: object): Promise<unknown> => {
+    const key = await readGatewayKey(host.gateway)
+    // An invalid header value would come back inside the error of fetch.
+    if (!/^[\x21-\x7e]+$/u.test(key)) throw new Error('the gateway key file (config gatewayKeyFile) holds more than one key')
     const response = await (host.fetcher ?? fetch)(`${host.gateway.url}${path}`, {
-      headers: { authorization: `Bearer ${await readGatewayKey(host.gateway)}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
       redirect: 'error',
       signal,
     })
-    if (!response.ok) throw new Error(`the gateway answered HTTP ${String(response.status)}: ${(await response.text()).slice(0, 400)}`)
+    if (!response.ok) throw new Error(`the gateway answered HTTP ${String(response.status)}: ${(await response.text()).replaceAll(key, '[key]').slice(0, 400)}`)
     return response.json()
   }
   return sessionId => [tool(
     LISTEN_TOOL,
-    'Hear a sound file (audio, music, voice; wav or mp3, at most 20 MB) that is on this machine. Read cannot open sound. Your own model hears the file in a separate request and the answer comes back as text. That request sees only the file and your question, not this conversation: put the context that matters into the question, for example what the sound is for and what was said about it before. Ask for times in seconds when you need them. The file goes to the provider of your model, so send no private recording that the user did not ask about.',
+    'Hear a sound file (audio, music, voice; wav or mp3, at most 20 MB) that is on this machine. Read cannot open sound. The model of this session hears the file in a separate request and the answer comes back as text. That request sees only the file and your question, not this conversation: put the context that matters into the question, for example what the sound is for and what was said about it before. Ask for times in seconds when you need them. The file goes to the provider of that model, so send no private recording that the user did not ask about.',
     {
       file: z.string().describe('The absolute path of the wav or mp3 file.'),
       question: z.string().min(1).describe('What to listen for, with the context that the answer needs.'),
     },
     async ({ file, question }, extra) => {
       const failed = (text: string) => ({ isError: true, content: [{ type: 'text' as const, text }] })
-      const model = host.model(sessionId)?.replace(/\[[^\]]*\]$/u, '')
-      if (model === undefined) return failed('No turn of this session runs, so its model is not known.')
+      const model = host.model(sessionId)?.replace(/\[1m\]$/u, '')
+      if (model === undefined) return failed('Claude Code does not run for this session, so its model is not known.')
       const stopped = (extra as { signal?: AbortSignal } | undefined)?.signal
       const limit = (ms: number) => AbortSignal.any([AbortSignal.timeout(ms), ...(stopped === undefined ? [] : [stopped])])
       try {
         const hearing = hearingModels(await request('/v1/models', limit(LIST_TIMEOUT_MS)))
         const levels = hearing.get(model)
         if (levels === undefined) {
-          return failed(`${model} takes no sound. ${hearing.size === 0 ? 'No model of the gateway does.' : `Models that do: ${[...hearing.keys()].join(', ')}. A subagent on one of them can use this tool.`}`)
+          return failed(`${model} takes no sound. ${hearing.size === 0 ? 'No model of the gateway does.' : `Models that do: ${[...hearing.keys()].join(', ')}. Start a DSH subagent (mcp__dsh__subagent) on one of them and let it use this tool: a subagent of Claude Code hears with the model of this session.`}`)
         }
-        const sound = await readSound(file.trim())
+        const sound = await readSound(file)
         if (typeof sound === 'string') return failed(sound)
         const text = answerText(await request('/v1/responses', limit(ANSWER_TIMEOUT_MS), {
           model,

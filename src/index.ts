@@ -407,7 +407,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     knows: isClaudeSession,
     send: (from, to, text) => scheduledSends.relay(from, to, text),
   })
-  const hearingTools = gateway === undefined ? () => [] : listenTools({ gateway, model: sessionId => supervisor.turnModel(sessionId)?.model })
+  const hearingTools = gateway === undefined ? () => [] : listenTools({ gateway, model: sessionId => supervisor.runningModel(sessionId) })
   const supervisor: ClaudeSupervisor = new ClaudeSupervisor({
     runtime: subprocess,
     regionGate,

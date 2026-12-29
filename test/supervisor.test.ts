@@ -3284,6 +3284,24 @@ describe('Claude supervisor', () => {
     await runtime.dispose()
   })
 
+  it('knows the model of a process between two turns, and not of one that ended', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create)
+    const id = owner.agent.id as string
+    expect(runtime.runningModel(id)).toBeUndefined()
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'hello', model: 'auto/hears' })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(delta('done'))
+    query.push(result())
+    await collect(output)
+    expect(runtime.turnModel(id)).toBeUndefined()
+    expect(runtime.runningModel(id)).toBe('auto/hears')
+    await runtime.dispose()
+    expect(runtime.runningModel(id)).toBeUndefined()
+  })
+
   it('classifies a disconnect after visible activity as outcome unknown', async () => {
     const transport = factory()
     const owner = fakeAgent()
