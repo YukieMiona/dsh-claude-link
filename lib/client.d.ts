@@ -15,6 +15,7 @@ declare const en: {
   readonly usedTools: "Used {count} tools";
   readonly compacted: "Context compacted";
   readonly compactedAuto: "Context auto-compacted";
+  readonly compactionFailed: "Compaction failed";
   readonly toolInput: "Input";
   readonly toolOutput: "Output";
   readonly toolAnswers: "Answers";

@@ -421,7 +421,8 @@ describe('trimActivities', () => {
       rows.push({ turn, step: 1, ordinal: ordinal++, kind, ...extra })
     }
     // 9,600 rows of finished turns: 600 status, 3,000 subagent calls, 6,000 prose.
-    for (let index = 0; index < 600; index += 1) add(1, 'status', { title: 'Claude Code requesting' })
+    for (let index = 0; index < 599; index += 1) add(1, 'status', { title: 'Claude Code requesting' })
+    add(1, 'status', { title: 'Claude Code compacting', detail: 'flow:a', anchored: true })
     for (let index = 0; index < 3_000; index += 1) add(2, 'subagent', { parentToolUseId: 'spawn', toolName: 'Read' })
     for (let index = 0; index < 6_000; index += 1) add(3, 'text', { text: `line ${index}` })
     // The running turn: 401 rows, status among them, all kept.
@@ -432,8 +433,9 @@ describe('trimActivities', () => {
     expect(kept).toHaveLength(9_000)
     const count = (kind: string, turn?: number) => kept.filter(row => row.kind === kind && (turn === undefined || row.turn === turn)).length
     expect(count('text', 3)).toBe(6_000)
-    expect(count('status', 1)).toBe(0)
-    expect(count('subagent')).toBe(2_599)
+    // Only the mark that splits a step at its compaction stays.
+    expect(kept.filter(row => row.kind === 'status' && row.turn === 1).map(row => row.detail)).toEqual(['flow:a'])
+    expect(count('subagent')).toBe(2_598)
     expect(count('status', 4)).toBe(400)
   })
   it('keeps the running turn\'s start record when that turn alone is over the cap', () => {

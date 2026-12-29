@@ -219,6 +219,16 @@ describe('Claude SDK message normalization', () => {
     }))).toEqual([{ kind: 'assistant-text', text: 'hi' }])
   })
 
+  it('reports compaction progress without storing the raw failure', () => {
+    const status = (fields: object) => normalizeSdkMessage(sdk({ type: 'system', subtype: 'status', ...fields }))
+    expect(status({ status: 'compacting' })).toEqual([{ kind: 'compaction-start' }])
+    expect(status({ status: null, compact_result: 'success' })).toEqual([{ kind: 'compaction-end', failed: false }])
+    expect(status({ status: null, compact_result: 'failed', compact_error: 'private detail' }))
+      .toEqual([{ kind: 'compaction-end', failed: true }])
+    expect(status({ status: null, compact_error: 'failure without a result' })).toEqual([{ kind: 'compaction-end', failed: true }])
+    expect(status({ status: null })).toEqual([{ kind: 'status', title: 'Claude Code is ready' }])
+  })
+
   it('normalizes the compaction boundary that /compact leaves behind', () => {
     // `/compact` runs no model turn and its `Compacted` echo is a block-less
     // user message, so this boundary is the only trace the conversation was
