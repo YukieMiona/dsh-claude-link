@@ -14,7 +14,7 @@ import type { ClaudeActivityEvent, ClaudeUsage } from '../events.ts'
 import { PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, SESSION_MESSAGE_TOOLS, TASK_TOOL_NAMES } from '../constants.ts'
 import type { ClaudeActivityChatData, ClaudeCompaction, ClaudeSubcall, ClaudeTranscriptTool, ClaudeWorkflowView } from './conversation-sidecar.ts'
 import { workflowGlyph, type ClaudeWorkflowAgent } from '../events.ts'
-import { anchoredCalls, anchoredRows, itemsForCall, itemsForRow, transcriptItemsForStep, withoutAnchored } from './conversation-sidecar.ts'
+import { activitySlice, anchoredCalls, anchoredRows, itemsForCall, itemsForRow, transcriptItemsForStep, withoutAnchored } from './conversation-sidecar.ts'
 import { ClaudeMarkdown, useClaudeMarkdownLabels, type ClaudeMarkdownLabels } from './markdown-labels.tsx'
 import { useFileMentions, type FileMentionSource } from './file-mentions.ts'
 import { selectStepActivities } from './projection.ts'
@@ -742,9 +742,10 @@ export function ClaudeActivityNode({ node, useClaudeProjection, t, backgroundCal
   const items = useMemo(
     () => {
       const items = withoutAnchored(transcriptItemsForStep(activities, marker.turn, marker.step, tasks), anchoredCalls(activities), anchoredRows(activities))
-      return proseAtFoot ? items.filter(item => item.kind !== 'text') : items
+      const slice = activitySlice(items, activities, marker.beforeCompaction)
+      return proseAtFoot ? slice.filter(item => item.kind !== 'text') : slice
     },
-    [activities, marker.step, marker.turn, tasks, proseAtFoot],
+    [activities, marker.step, marker.turn, marker.beforeCompaction, tasks, proseAtFoot],
   )
   if (items.length === 0) return null
   return (

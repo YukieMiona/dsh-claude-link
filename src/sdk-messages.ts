@@ -82,6 +82,8 @@ export type NormalizedSdkMessage =
     kind: 'background-tasks'
     tasks: readonly { taskId: string; taskType?: string; description: string; ambient?: true }[]
   }
+  | { kind: 'compaction-start' }
+  | { kind: 'compaction-end'; failed: boolean }
   | {
     /** Context compaction boundary. The CLI compacts locally without running a
      *  model turn, so this is the only evidence the conversation was rewritten;
@@ -317,7 +319,13 @@ function normalizeSystem(message: Record<string, unknown>): NormalizedSdkMessage
   }
   if (subtype === 'status') {
     const status = message.status
-    if (status === null) return [{ kind: 'status', title: 'Claude Code is ready' }]
+    if (status === 'compacting') return [{ kind: 'compaction-start' }]
+    if (status === null) {
+      // The CLI error can contain excerpts of the conversation. Only the outcome goes to the log.
+      const failed = message.compact_result === 'failed' || Boolean(string(message.compact_error))
+      if (failed || message.compact_result === 'success') return [{ kind: 'compaction-end', failed }]
+      return [{ kind: 'status', title: 'Claude Code is ready' }]
+    }
     return [{ kind: 'status', title: `Claude Code ${String(status)}`, detail: message }]
   }
   if (subtype === 'session_state_changed') {

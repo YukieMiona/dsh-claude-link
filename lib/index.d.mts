@@ -749,6 +749,8 @@ interface ClaudeSupervisorConfig {
   /** Whether the running Host loads the native tool rows (`probeNativeToolRows`).
    *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
   nativeToolRows?: () => NativeRowsSupport | undefined;
+  /** The Host's ignorable record channel, shared by native rows and compaction. */
+  recordWriter?: typeof pluginRecordWriter;
   /** Start Claude through a keeper process outside the Host's service
    *  Read per process start. Undefined: the Host owns it. */
   keeper?: () => KeeperLaunch | undefined;
@@ -1057,6 +1059,8 @@ declare class ClaudeSupervisor {
    *  at once and the command joins the Host job list with a stop control. */
   backgroundToolCall(sessionId: string, toolUseId: string): Promise<'moved' | 'not-running' | 'unavailable'>;
 }
+/** Appends plugin records (prose, call, compaction, recap) to `session`, or undefined on a Host without them. */
+declare function pluginRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined;
 //#endregion
 //#region src/plan-usage.d.ts
 /** One utilization window. `label` is only set for server-named model buckets
