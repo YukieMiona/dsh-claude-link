@@ -1111,7 +1111,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const view = supervisor.loopView(sessionId)
       const sends = scheduledSends.list(sessionId)
       return sends.length === 0 ? view : { ...(view ?? { jobs: [] }), sends }
-    }, sideQuestions, supervisor)
+    }, sideQuestions, supervisor, {
+      running: sessionId => supervisor.snapshots().some(item => item.sessionId === sessionId && (item.state === 'running' || item.state === 'interrupting')),
+      actions: () => repositoryStatus.actions,
+    })
     // A session the Host has not loaded takes a send if Claude Code ran it; the
     // send wakes it when due. Resuming here would outlast the route's budget.
     registerScheduledSendRoute(webCtx, scheduledSends, sessionId =>

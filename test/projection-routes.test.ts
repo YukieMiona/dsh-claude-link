@@ -243,6 +243,41 @@ describe('Claude sidecar projection route', () => {
     vi.useRealTimers()
   })
 
+  it('reads the checkouts of a session at rest every 30 seconds, and at once when something happened', async () => {
+    vi.useFakeTimers()
+    const ctx = context()
+    let seq = 0
+    let actions = 0
+    let running = false
+    let mode = 'default'
+    const sidecar = repository({
+      read: async () => ({ schemaVersion: 1 as const, revision: 1, activities: [] }),
+      sequence: () => seq,
+      subscribe: () => () => {},
+    })
+    let probes = 0
+    registerClaudeProjectionRoute(ctx, sidecar, () => true, () => [], async () => { probes += 1; return undefined }, undefined, undefined,
+      async () => ({ mode }) as never, undefined, undefined, undefined, undefined, undefined, { running: () => running, actions: () => actions })
+    const res = response()
+    void ctx.handler(request(multi('session/a')), res)
+    await vi.advanceTimersByTimeAsync(0)
+    const during = async (ms: number) => { const before = probes; await vi.advanceTimersByTimeAsync(ms); return probes - before }
+    await during(5_000)
+    expect(await during(25_000)).toBe(0)
+    expect(await during(5_000)).toBe(1)
+    // What the server knows without Git still arrives with the next tick.
+    mode = 'plan'
+    expect(await during(5_000)).toBe(0)
+    expect(JSON.stringify(lines(res).filter(line => line.type === 'meta').at(-1))).toContain('"plan"')
+    actions += 1
+    expect(await during(5_000)).toBe(1)
+    seq += 1
+    expect(await during(5_000)).toBe(1)
+    running = true
+    expect(await during(15_000)).toBe(3)
+    vi.useRealTimers()
+  })
+
   it('keeps the heartbeat going while a metadata sweep is stuck', async () => {
     // The heartbeat is the only thing that keeps bytes on an idle carrier, and
     // an idle connection reaped by the far end is precisely the ending that
