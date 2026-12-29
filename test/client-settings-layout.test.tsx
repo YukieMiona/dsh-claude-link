@@ -464,8 +464,8 @@ describe('settings page states', () => {
     expect(transport.pluginWrite).toHaveBeenLastCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { modelPicker: [] } } })
   })
 
-  it('shows every model as on without a list, and keeps the last one on', async () => {
-    const picker = view.settings.find(setting => setting.key === 'modelPicker') as { value: unknown }
+  it('shows the models of the CLI as on without a list, and keeps the last one on', async () => {
+    const picker = view.settings.find(setting => setting.key === 'modelPicker') as { value: unknown; listed?: string[] }
     const before = picker.value
     const boxes = (page: HTMLElement) => [...page.querySelectorAll('[data-list-option] input[type=checkbox]')] as HTMLInputElement[]
     const opened = async () => {
@@ -475,16 +475,18 @@ describe('settings page states', () => {
     }
     try {
       picker.value = []
+      picker.listed = ['claude-opus-5-5', 'claude-sonnet-5-5']
       const all = boxes(await opened())
-      expect(all.map(box => box.checked)).toEqual([true, true, true])
+      expect(all.map(box => box.checked)).toEqual([false, true, true])
       await act(async () => { all[1]!.click() })
-      expect(transport.pluginWrite).toHaveBeenLastCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { modelPicker: ['gw/model-x', 'claude-sonnet-5-5'] } } })
+      expect(transport.pluginWrite).toHaveBeenLastCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { modelPicker: ['claude-sonnet-5-5'] } } })
       act(() => { root!.unmount() })
       host!.remove()
       picker.value = ['claude-opus-5-5']
       expect(boxes(await opened()).map(box => [box.checked, box.disabled])).toEqual([[false, false], [true, true], [false, false]])
     } finally {
       picker.value = before
+      delete picker.listed
     }
   })
 

@@ -66,6 +66,8 @@ export type GlobalSettingView = {
   /** The chosen options, in order. */
   value: readonly string[]
   defaultValue: readonly string[]
+  /** What is on while `value` is empty; absent while the CLI has not told. */
+  listed?: readonly string[]
   options: readonly GlobalSettingOption[]
   effect: GlobalSettingEffect
 }
@@ -74,6 +76,9 @@ export type GlobalSettingView = {
 export interface CliModelChoice {
   value: string
   label: string
+  /** The CLI's own list holds it; the other choices come from a gateway or are
+   *  aliases that every release accepts. */
+  listed?: boolean
 }
 
 export interface GlobalSettingsView {
@@ -129,6 +134,8 @@ interface ListSettingDescriptor {
   effect: GlobalSettingEffect
   options(paths: GlobalSettingsPaths, context: OptionContext): Promise<readonly GlobalSettingOption[]>
   read(document: JsonObject): readonly string[]
+  /** What is on while the document sets no list. */
+  listed(context: OptionContext): readonly string[]
   apply(document: JsonObject, value: unknown, options: readonly GlobalSettingOption[]): void
 }
 
@@ -711,9 +718,16 @@ const MODEL_PICKER: ListSettingDescriptor = {
   },
   read(document) {
     // A hand-written file can name one model twice; the row lists it once.
-    return [...new Set(pickerEntries(document).map(entry => entry.model as string))].filter(model => model !== ALWAYS_LISTED_MODEL)
+    const models = [...new Set(pickerEntries(document).map(entry => entry.model as string))]
+    const others = models.filter(model => model !== ALWAYS_LISTED_MODEL)
+    // A list of that row alone is still a list: empty would read as "not set".
+    return others.length === 0 ? models : others
   },
-  apply(document, value, options) {
+  listed(context) {
+    return context.cliModels.filter(model => model.listed === true && model.value !== ALWAYS_LISTED_MODEL).map(model => model.value)
+  },
+  apply(document, sent, options) {
+    const value: unknown = Array.isArray(sent) ? sent.filter(model => model !== ALWAYS_LISTED_MODEL) : sent
     if (!Array.isArray(value) || value.some(model => typeof model !== 'string' || !options.some(option => option.value === model))
       || new Set(value).size !== value.length) {
       throw new Error('Invalid value for global setting modelPicker')
@@ -759,11 +773,13 @@ async function views(documents: { claude: JsonObject; plugin: JsonObject }, path
       if (descriptor.kind === 'list') {
         const discovered = await descriptor.options(paths, context)
         const value = descriptor.read(document)
+        const listed = value.length === 0 ? descriptor.listed(context) : []
         return {
           key: descriptor.key,
           kind: descriptor.kind,
           value,
           defaultValue: descriptor.read({}),
+          ...(listed.length === 0 ? {} : { listed }),
           options: discovered,
           effect: descriptor.effect,
         }

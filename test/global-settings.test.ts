@@ -416,6 +416,18 @@ describe('model settings in the Claude settings file (round 4)', () => {
     expect(picker?.kind === 'list' ? picker.options.map(option => option.value) : []).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5'])
     await updateGlobalSettings({ modelPicker: ['claude-opus-5-5', 'claude-sonnet-5-5'] }, deps)
     expect((await file(deps)).modelPicker).toEqual({ replaceBuiltInOptions: true, options: [{ model: 'claude-opus-5-5', label: 'Opus' }, { model: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }] })
+    // A page loaded before still sends the row.
+    await updateGlobalSettings({ modelPicker: ['default', 'claude-opus-5-5'] }, deps)
+    expect((await file(deps)).modelPicker).toEqual({ replaceBuiltInOptions: true, options: [{ model: 'claude-opus-5-5', label: 'Opus' }] })
+    // Alone it is still a list the person can reset.
+    const alone = await setup({ modelPicker: { replaceBuiltInOptions: true, options: [{ model: 'default' }] } })
+    expect((await view(alone, 'modelPicker'))?.value).toEqual(['default'])
+  })
+
+  it('says which models are on while no list is set: those the CLI lists itself', async () => {
+    const models = () => [{ value: 'default', label: 'Default', listed: true }, { value: 'opus', label: 'Opus', listed: true }, { value: 'gw/a', label: 'A', listed: false }, { value: 'haiku', label: 'Haiku', listed: false }]
+    expect(await view({ ...await setup({}), cliModels: models }, 'modelPicker')).toMatchObject({ value: [], listed: ['opus'] })
+    expect(await view(await setup({}), 'modelPicker')).not.toHaveProperty('listed')
   })
 
   it('starts a new picker list that replaces the built-in lineup, and reads duplicate entries once', async () => {

@@ -239,6 +239,11 @@ export function onClaudeLineup(listener: () => void): () => void {
   return () => { lineupListeners.delete(listener) }
 }
 
+/** Whether the CLI's own list holds this spelling. */
+export function isListedByCli(value: string): boolean {
+  return cliModels?.some(row => row.value === value) === true
+}
+
 /** The routes the current lineup asks for: `claude`, then one per upstream in lineup order. */
 export function claudeLineupProviders(): readonly string[] {
   const providers = new Set<string>([CLAUDE_CODE_PROVIDER])
