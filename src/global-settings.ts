@@ -644,6 +644,10 @@ interface PickerEntry {
   label?: string
 }
 
+/** The CLI lists this row itself, whatever `modelPicker` holds. An entry for it
+ *  makes the CLI report the row twice, and the Host then refuses every model. */
+const ALWAYS_LISTED_MODEL = 'default'
+
 function pickerObject(document: JsonObject): JsonObject | undefined {
   return object(document.modelPicker)
 }
@@ -703,11 +707,11 @@ const MODEL_PICKER: ListSettingDescriptor = {
   document: 'claude',
   effect: 'new-session',
   async options(_paths, context) {
-    return modelChoices(context)
+    return modelChoices(context).filter(option => option.value !== ALWAYS_LISTED_MODEL)
   },
   read(document) {
     // A hand-written file can name one model twice; the row lists it once.
-    return [...new Set(pickerEntries(document).map(entry => entry.model as string))]
+    return [...new Set(pickerEntries(document).map(entry => entry.model as string))].filter(model => model !== ALWAYS_LISTED_MODEL)
   },
   apply(document, value, options) {
     if (!Array.isArray(value) || value.some(model => typeof model !== 'string' || !options.some(option => option.value === model))

@@ -464,6 +464,30 @@ describe('settings page states', () => {
     expect(transport.pluginWrite).toHaveBeenLastCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { modelPicker: [] } } })
   })
 
+  it('shows every model as on without a list, and keeps the last one on', async () => {
+    const picker = view.settings.find(setting => setting.key === 'modelPicker') as { value: unknown }
+    const before = picker.value
+    const boxes = (page: HTMLElement) => [...page.querySelectorAll('[data-list-option] input[type=checkbox]')] as HTMLInputElement[]
+    const opened = async () => {
+      const page = await render()
+      await act(async () => { (row(page, 'modelPicker').querySelector('.dsh-claude-clean-drill') as HTMLButtonElement).click() })
+      return page
+    }
+    try {
+      picker.value = []
+      const all = boxes(await opened())
+      expect(all.map(box => box.checked)).toEqual([true, true, true])
+      await act(async () => { all[1]!.click() })
+      expect(transport.pluginWrite).toHaveBeenLastCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { modelPicker: ['gw/model-x', 'claude-sonnet-5-5'] } } })
+      act(() => { root!.unmount() })
+      host!.remove()
+      picker.value = ['claude-opus-5-5']
+      expect(boxes(await opened()).map(box => [box.checked, box.disabled])).toEqual([[false, false], [true, true], [false, false]])
+    } finally {
+      picker.value = before
+    }
+  })
+
   it('keeps the picker checklist locked until every overlapping save answers', async () => {
     // Review of 5767a4a: one pendingKey slot was cleared by the first answer, so a
     // toggle during a later pending reset could send the old list and undo it.

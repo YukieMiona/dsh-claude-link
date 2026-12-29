@@ -408,6 +408,16 @@ describe('model settings in the Claude settings file (round 4)', () => {
     expect(await file(deps)).toEqual({ theme: 'dark' })
   })
 
+  it('neither offers nor keeps the row the CLI always lists', async () => {
+    const deps = { ...await setup({ modelPicker: { replaceBuiltInOptions: true, options: [{ model: 'default', label: 'Default' }, { model: 'claude-opus-5-5', label: 'Opus' }] } }),
+      cliModels: () => [{ value: 'default', label: 'Default' }, ...cliModels()] }
+    const picker = await view(deps, 'modelPicker')
+    expect(picker?.value).toEqual(['claude-opus-5-5'])
+    expect(picker?.kind === 'list' ? picker.options.map(option => option.value) : []).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5'])
+    await updateGlobalSettings({ modelPicker: ['claude-opus-5-5', 'claude-sonnet-5-5'] }, deps)
+    expect((await file(deps)).modelPicker).toEqual({ replaceBuiltInOptions: true, options: [{ model: 'claude-opus-5-5', label: 'Opus' }, { model: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }] })
+  })
+
   it('starts a new picker list that replaces the built-in lineup, and reads duplicate entries once', async () => {
     const deps = await setup({ keep: 1 })
     await updateGlobalSettings({ modelPicker: ['claude-sonnet-5-5'] }, deps)
