@@ -243,6 +243,54 @@ describe('Claude sidecar projection route', () => {
     vi.useRealTimers()
   })
 
+  it('reads the checkouts of a session at rest every 30 seconds, and every 5 after something happened', async () => {
+    vi.useFakeTimers()
+    const ctx = context()
+    let seq = 0
+    let actions = 0
+    let running = false
+    let owned = true
+    let mode = 'default'
+    const sidecar = repository({
+      read: async () => ({ schemaVersion: 1 as const, revision: 1, activities: [] }),
+      sequence: () => seq,
+      subscribe: () => () => {},
+    })
+    let probes = 0
+    registerClaudeProjectionRoute(ctx, sidecar, () => owned, () => [], async () => { probes += 1; return { status: 'ready', cwd: '/w', branch: 'fix' } as never }, undefined, undefined,
+      async () => ({ mode }) as never, undefined, undefined, undefined, undefined, undefined, { running: () => running, actions: () => actions })
+    const res = response()
+    void ctx.handler(request(multi('session/a')), res)
+    await vi.advanceTimersByTimeAsync(0)
+    const during = async (ms: number) => { const before = probes; await vi.advanceTimersByTimeAsync(ms); return probes - before }
+    const shown = () => JSON.stringify(lines(res).filter(line => line.type === 'meta').at(-1))
+    // The first sweep, then 30 seconds in which a late change can still show.
+    const settle = async () => { expect(await during(30_000)).toBe(6) }
+    await settle()
+    await during(5_000)
+    expect(await during(60_000)).toBe(2)
+    // What the server knows without Git still arrives with the next tick, and the checkout stays.
+    mode = 'plan'
+    expect(await during(5_000)).toBe(0)
+    expect(shown()).toContain('"plan"')
+    expect(shown()).toContain('"branch":"fix"')
+    for (const happen of [() => { actions += 1 }, () => { seq += 1 }]) {
+      happen()
+      await settle()
+    }
+    running = true
+    expect(await during(60_000)).toBe(12)
+    running = false
+    await during(120_000)
+    // Unloaded and loaded again: nothing is remembered, so it is read.
+    owned = false
+    await during(5_000)
+    owned = true
+    expect(await during(5_000)).toBe(1)
+    expect(shown()).toContain('"branch":"fix"')
+    vi.useRealTimers()
+  })
+
   it('keeps the heartbeat going while a metadata sweep is stuck', async () => {
     // The heartbeat is the only thing that keeps bytes on an idle carrier, and
     // an idle connection reaped by the far end is precisely the ending that

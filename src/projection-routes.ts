@@ -18,6 +18,10 @@ const MAX_SESSION_ID_CHARS = 1_024
 /** Slow-moving metadata refresh and stream heartbeat cadence; deliberately off
  *  the transcript hot path so git/gh latency never delays visible text. */
 const META_REFRESH_MS = 5_000
+/** A session where nothing happened for this long is at rest, and its checkouts
+ *  are read this often. A page holds the sessions the reader pinned too, and
+ *  each read starts Git for every checkout that the session ever wrote to. */
+const RESTING_REFRESH_MS = 30_000
 /** The multiplexed carrier's path segment. Session ids are `session-<uuid>`,
  *  so this cannot collide with one. */
 const MULTI_SEGMENT = 'multi'
@@ -228,6 +232,9 @@ export function registerClaudeProjectionRoute(
    *  started before the answer must not write the older state over it. */
   sideQuestions: Pick<SideQuestionStore, 'get' | 'subscribe'> = { get: () => undefined, subscribe: () => () => undefined },
   waits?: Pick<ClaudeSupervisor, 'processWait' | 'subscribeProcessWait'>,
+  /** Whether a turn of the session runs, and a count of the actions on
+   *  checkouts. Both make the next sweep read the checkouts again. */
+  pace: { running: (sessionId: string) => boolean; actions: () => number } = { running: () => true, actions: () => 0 },
 ): void {
   const info = (message: string): void => {
     ctx.logger?.info?.(message)
@@ -491,8 +498,28 @@ export function registerClaudeProjectionRoute(
           void writeSnapshot(sessionId).catch(() => undefined)
       }
     }))
-    const refreshMeta = async (sessionId: string): Promise<void> => {
-      const next = await assembleMeta(sessionId)
+    const probed = new Map<string, { at: number; changedAt: number; seq: number; actions: number }>()
+    /** One read right after a change is not enough: it can get a cached answer,
+     *  and an action can go on after it has told of itself. */
+    const checkoutsDue = (sessionId: string): boolean => {
+      const last = probed.get(sessionId)
+      const at = Date.now()
+      const seq = sidecar.sequence(sessionId)
+      const actions = pace.actions()
+      const changed = last === undefined || pace.running(sessionId) || last.seq !== seq || last.actions !== actions
+      const changedAt = changed ? at : last.changedAt
+      if (!changed && at - changedAt >= RESTING_REFRESH_MS && at - last.at < RESTING_REFRESH_MS && lastProbed.has(sessionId)) return false
+      probed.set(sessionId, { at, changedAt, seq, actions })
+      return true
+    }
+    const refreshMeta = async (sessionId: string, sweep = false): Promise<void> => {
+      let next = firstMeta(sessionId)
+      if (!sweep || !next.owned || checkoutsDue(sessionId)) next = await assembleMeta(sessionId)
+      else {
+        const permissionMode = await permissionModeForSession(sessionId)
+        const { permissionMode: _, ...rest } = next
+        next = { ...rest, ...(permissionMode === undefined ? {} : { permissionMode }) }
+      }
       if (closed || JSON.stringify(next) === JSON.stringify(metas.get(sessionId))) return
       writeMeta(sessionId, next)
     }
@@ -536,7 +563,7 @@ export function registerClaudeProjectionRoute(
       void (async () => {
         for (const sessionId of sessionIds) {
           if (closed) return
-          if (!unread.has(sessionId)) await refreshMeta(sessionId)
+          if (!unread.has(sessionId)) await refreshMeta(sessionId, true)
         }
       })().catch(() => undefined).finally(() => { sweeping = false })
     }, META_REFRESH_MS)

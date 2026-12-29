@@ -556,6 +556,7 @@ export async function isDirectory(path: string): Promise<boolean> {
 export class RepositoryStatusService {
   readonly #runtime: RepositoryRuntime
   readonly #cacheTtlMs: number
+  #actions = 0
   readonly #cache = new Map<string, { expiresAt: number; value: Promise<RepositoryStatus> }>()
   readonly #lastReady = new Map<string, RepositoryStatus>()
   readonly #settled = new Map<string, { expiresAt: number; checkout: string; value: RepositoryStatus }>()
@@ -686,7 +687,13 @@ export class RepositoryStatusService {
     return value
   }
 
+  /** Counts the actions on checkouts. */
+  get actions(): number {
+    return this.#actions
+  }
+
   invalidate(cwd: string): void {
+    this.#actions += 1
     this.#cache.delete(cwd)
     this.#lastReady.delete(cwd)
     this.#settled.delete(cwd)
