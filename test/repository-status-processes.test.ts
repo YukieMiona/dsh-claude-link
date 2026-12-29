@@ -249,6 +249,40 @@ describe('the diff of a checkout whose pull request is merged', () => {
     expect(repo.started.filter(argv => argv.includes('--numstat') && argv.includes('diff'))).toHaveLength(2)
   })
 
+  it('reads a new file again only when it changed, also in a new folder', async () => {
+    const repo = await landed()
+    await mkdir(join(repo.path, 'fresh'))
+    for (const name of ['1.txt', '2.txt', '3.txt']) await writeFile(join(repo.path, 'fresh', name), `text ${name}\n`)
+    const service = new RepositoryStatusService(repo.runtime, 0)
+    const look = async () => {
+      repo.started.length = 0
+      const { diff } = await service.inspect(repo.path)
+      return { diff, files: repo.started.filter(argv => argv.includes('--no-index')).map(argv => argv.at(-1)) }
+    }
+    const first = await look()
+    expect(first.files).toHaveLength(3)
+    expect(first.diff).toMatchObject({ files: 3, additions: 3, patch: expect.stringContaining('+text 2.txt') })
+    const second = await look()
+    expect(second.files).toEqual([])
+    expect(second.diff).toEqual(first.diff)
+    await appendFile(join(repo.path, 'fresh', '2.txt'), 'more\n')
+    const third = await look()
+    expect(third.files).toEqual(['fresh/2.txt'])
+    expect(third.diff).toMatchObject({ files: 3, additions: 4, patch: expect.stringContaining('+more') })
+    await rm(join(repo.path, 'fresh', '1.txt'))
+    expect((await look()).diff).toMatchObject({ files: 2, additions: 3, patch: expect.not.stringContaining('+text 1.txt') })
+  })
+
+  it('names a new file that is too large, and still shows the one after it', async () => {
+    const repo = await landed()
+    await writeFile(join(repo.path, 'large.txt'), 'a long line of text\n'.repeat(5_000))
+    await writeFile(join(repo.path, 'small.txt'), 'small\n')
+    const service = new RepositoryStatusService(repo.runtime, 0)
+    for (let look = 0; look < 2; look += 1) {
+      expect((await service.inspect(repo.path)).diff).toMatchObject({ files: 2, additions: 5_001, elided: ['large.txt'], patch: expect.stringContaining('+small') })
+    }
+  })
+
   it('does not take the work that arrives during an inspection for an unchanged checkout', async () => {
     const repo = await landed()
     let open = () => {}
