@@ -28,14 +28,6 @@ const toolResult = (callId: string) => ({ id: crypto.randomUUID(), role: 'tool',
 const proxySchemas = ['bash', 'read', 'edit'].map(name => ({ name, description: PROXY_TOOL_DESCRIPTION, parameters: { type: 'object' } }))
 
 describe('native steps: grouping', () => {
-  it('hands the skill card the name it reads', () => {
-    const steps: StepToolCall[][] = []
-    const native = new NativeSteps(new Set(['Skill']), calls => { steps.push([...calls]) })
-    native.call('t1', 'Skill', { skill: 'reflect' }, 'msg-1')
-    native.endMessage()
-    expect(steps).toEqual([[{ id: 't1', name: 'skill', arguments: '{"name":"reflect"}' }]])
-  })
-
   it('sends the proxied calls of one model response as one step', () => {
     const steps: StepToolCall[][] = []
     const native = new NativeSteps(new Set(['Bash', 'Read']), calls => { steps.push([...calls]) })
@@ -346,7 +338,7 @@ describe('native steps: continuation', () => {
 describe('native steps: proxied tools', () => {
   it('proxies every Claude tool the Host has its own card for, but not the to-do list', () => {
     const names = proxyToolDefinitions(async () => ({ text: '', isError: false })).map(tool => tool.name).sort()
-    expect(names).toEqual(['Monitor', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate', 'ToolSearch', 'bash', 'edit', 'glob', 'grep', 'read', 'skill', 'web_fetch', 'web_search', 'write'])
+    expect(names).toEqual(['Monitor', 'Skill', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate', 'ToolSearch', 'bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'web_search', 'write'])
     expect([...proxiedClaudeTools(names.map(name => ({ name, description: PROXY_TOOL_DESCRIPTION, parameters: {} })) as never)])
       .toEqual(['Bash', 'Read', 'Edit', 'MultiEdit', 'Write', 'Grep', 'Glob', 'WebFetch', 'WebSearch', 'ToolSearch', 'Skill', 'Monitor', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'])
     // None of them is also a presentation mirror or a plugin-drawn card.

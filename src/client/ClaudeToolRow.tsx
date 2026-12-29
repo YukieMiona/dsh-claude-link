@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { DisclosureRow, IconApiOutlineRegular, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { DisclosureRow, IconApiOutlineRegular, InspectButton, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ensureActivityCss } from './ClaudeActivityNode.tsx'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 
@@ -21,8 +21,15 @@ type ToolBlock =
     readonly error?: { readonly code?: string } | undefined
   }
 
-export type ClaudeToolRowOwner =
-  { readonly toolName: string } & ({ readonly phase: 'preparing' } | { readonly phase: 'start' | 'result'; readonly block: ToolBlock })
+interface Disclosure { readonly expanded: boolean; readonly toggle: () => void }
+
+export type ClaudeToolRowOwner = {
+  readonly toolName: string
+  /** The Host's open state of this row: a new turn closes it. */
+  readonly useDisclosure?: () => Disclosure
+  /** Opens the call in the trajectory view. */
+  readonly inspect?: (() => void) | undefined
+} & ({ readonly phase: 'preparing' } | { readonly phase: 'start' | 'result'; readonly block: ToolBlock })
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
@@ -49,6 +56,7 @@ const task = (id: unknown): string | undefined => typeof id === 'string' && id !
 /** Claude Code tools that DSH has no card for. DSH shows any other tool under
  *  its English name. */
 export const CLAUDE_TOOL_ROWS: Readonly<Record<string, ToolLook>> = {
+  Skill: { title: 'toolSkill', parts: ({ skill, args }) => [skill, args] },
   ToolSearch: { title: 'toolSearch', parts: ({ query }) => [typeof query === 'string' ? query.replace(/^select:/u, '').replaceAll(',', ', ') : undefined] },
   TaskCreate: { title: 'toolTaskCreate', parts: ({ subject }) => [subject] },
   TaskUpdate: {
@@ -79,13 +87,18 @@ function parsed(raw: string): Input {
   }
 }
 
+function useOwnDisclosure(): Disclosure {
+  const [expanded, setExpanded] = useState(false)
+  return { expanded, toggle: () => { setExpanded(value => !value) } }
+}
+
 const firstLine = (text: string): string => text.trim().split('\n', 1)[0] ?? ''
 
 /** One Claude Code tool call with a title in the language of the page. */
 export function ClaudeToolRow(props: ClaudeToolRowOwner & { readonly t: Translate }) {
   ensureActivityCss()
-  const [open, setOpen] = useState(false)
-  const { toolName, t } = props
+  const { toolName, t, inspect, useDisclosure = useOwnDisclosure } = props
+  const { expanded, toggle } = useDisclosure()
   const look = CLAUDE_TOOL_ROWS[toolName]
   const block = props.phase === 'preparing' ? undefined : props.block
   const settled = block !== undefined && 'kind' in block ? block : undefined
@@ -106,11 +119,11 @@ export function ClaudeToolRow(props: ClaudeToolRowOwner & { readonly t: Translat
         chevronClassName="dsh-claude-flow-chevron"
         icon={failed ? <StateDot state="error" /> : stopped ? <StateDot state="warning" /> : settled === undefined ? <StateDot state="ongoing" /> : <IconApiOutlineRegular size={14} />}
         title={look === undefined ? toolName : t(look.title)}
-        open={open}
+        open={expanded}
         expandable={hasInput || output !== ''}
         expandOnRowClick
         keepContentWhenOpen
-        onToggle={() => setOpen(value => !value)}
+        onToggle={toggle}
         collapsedContent={summary === '' ? null : (
           <>
             <span className="dsh-claude-flow-separator" aria-hidden="true" />
@@ -120,6 +133,7 @@ export function ClaudeToolRow(props: ClaudeToolRowOwner & { readonly t: Translat
       >
         {hasInput ? <pre className="dsh-claude-flow-detail">{JSON.stringify(input, null, 2)}</pre> : null}
         {output === '' ? null : <pre className="dsh-claude-flow-detail">{output}</pre>}
+        {inspect === undefined ? null : <InspectButton label={t('toolInspect')} onClick={inspect} />}
       </DisclosureRow>
     </div>
   )

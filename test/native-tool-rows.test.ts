@@ -244,12 +244,6 @@ describe('native tool rows', () => {
     })
   })
 
-  it('gives the Host skill card the name it reads', () => {
-    expect(hostToolName('Skill')).toBe('skill')
-    expect(argumentsOf('Skill', { skill: 'tiered-review', args: 'high' })).toEqual({ name: 'tiered-review', args: 'high' })
-    expect(argumentsOf('Skill', {})).toEqual({})
-  })
-
   it('leaves Task, Agent, Workflow and SendMessage to the plugin', () => {
     const session = recordingSession()
     const rows = new NativeToolRows(session, cursor, source)
@@ -264,7 +258,7 @@ describe('native tool rows', () => {
   it('uses the job output card only for the DSH bridge and leaves incompatible tools alone', () => {
     expect(hostToolName('mcp__dsh__job_output', true)).toBe('job_output')
     expect(hostToolName('mcp__dsh__job_output', false)).toBe('mcp__dsh__job_output')
-    for (const name of ['TaskCreate', 'TaskUpdate', 'TaskGet', 'TaskList', 'TaskStop', 'ToolSearch', 'SendMessage', 'mcp__other__job_output']) {
+    for (const name of ['TaskCreate', 'TaskUpdate', 'TaskGet', 'TaskList', 'TaskStop', 'ToolSearch', 'Skill', 'SendMessage', 'mcp__other__job_output']) {
       expect(hostToolName(name, true)).toBe(name)
     }
   })

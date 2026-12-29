@@ -18,6 +18,7 @@ const row = (props: Parameters<typeof ClaudeToolRow>[0] extends infer P ? Omit<P
 describe('the row of a Claude Code tool that DSH has no card for', () => {
   it('has a title and says what the call is about', () => {
     expect(row(started('ToolSearch', { query: 'select:TaskCreate,TaskUpdate' }))).toBe('Load tools TaskCreate, TaskUpdate')
+    expect(row(ended('Skill', { skill: 'tiered-review' }, 'Launching skill: tiered-review'))).toBe('Use skill tiered-review')
     expect(row(started('TaskCreate', { subject: 'Check the build', description: 'long text' }))).toBe('New task Check the build')
     expect(row(ended('TaskUpdate', { taskId: '4', status: 'completed' }, 'Updated task #4'))).toBe('Update task #4 · Completed')
     expect(row(ended('ListAgents', {}, 'two sessions'))).toBe('List other sessions')
@@ -39,6 +40,20 @@ describe('the row of a Claude Code tool that DSH has no card for', () => {
     expect(row(started('TaskUpdate', { taskId: 4, status: 'constructor' }))).toBe('Update task')
     expect(row(started('ToolSearch', null))).toBe('Load tools')
     expect(row({ toolName: 'TaskList', phase: 'result', block: { kind: 'tool-result', callId: 'c1', call: null, content: [] } })).toBe('Read task list')
+  })
+
+  it('keeps the open state and the inspect action of DSH', async () => {
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const calls: string[] = []
+    const props = { ...ended('TaskGet', { taskId: '7' }, 'Task #7: Ship it'), inspect: () => { calls.push('inspect') }, useDisclosure: () => ({ expanded: true, toggle: () => { calls.push('toggle') } }) }
+    await act(async () => { root.render(<ClaudeToolRow {...props as never} t={t} />) })
+    expect(host.textContent).toContain('Ship it')
+    const button = [...host.querySelectorAll('button')].find(item => `${item.textContent ?? ''}${item.getAttribute('aria-label') ?? ''}`.includes(en.toolInspect))
+    await act(async () => { button!.click() })
+    await act(async () => { (host.querySelector('[aria-expanded]') as HTMLElement).click() })
+    expect(calls).toEqual(['inspect', 'toggle'])
+    await act(async () => { root.unmount() })
   })
 
   it('opens to the arguments and the result', async () => {
