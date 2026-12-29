@@ -153,6 +153,10 @@ export const PROSE_RECORD_TYPE = 'plugin:dsh-claude/prose'
 /** The plugin record written where a plugin-drawn call (Agent, Workflow, …)
  *  happened: its card anchors at this record's seq, in call order. */
 export const CALL_RECORD_TYPE = 'plugin:dsh-claude/call'
+/** Progress only. A Host compaction transaction also replaces part of the model history. */
+export const COMPACTION_RECORD_TYPE = 'plugin:dsh-claude/compaction'
+/** A compaction in a sidecar transcript splits the step into two parts. */
+export const COMPACTION_FLOW_PREFIX = 'flow:'
 /** The plugin record that carries one away recap ({ text, fromSeq, toSeq, at }).
  *  Not a model message: DSH derives model history from surface messages only,
  *  so neither Claude nor a title or Timeline request reads it. */

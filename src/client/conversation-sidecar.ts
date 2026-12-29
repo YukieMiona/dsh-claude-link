@@ -4,7 +4,7 @@ import type { ConversationMatch, ConversationNodeDefinition } from '@deepseek-ai
 import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { editDiffs, fileEdit, inputString, type EditDiff, type FileEdit } from '../file-edit.ts'
 import { TRUNCATED, isWorkflowAgentParent, type ClaudeActivityEvent, type ClaudeActivityPhase, type ClaudeTaskInfo, type ClaudeTaskStatus, type ClaudeUsage, type ClaudeWorkflowProgress } from '../events.ts'
-import { API_RETRY_TITLE, CALL_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE, RECAP_RECORD_TYPE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
+import { API_RETRY_TITLE, CALL_RECORD_TYPE, COMPACTION_FLOW_PREFIX, COMPACTION_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE, RECAP_RECORD_TYPE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
 import { isProjectedTaskActivity } from './task-projection.ts'
 import { turnCutShort, turnEndedEarly, type ClaudeEarlyEnd } from './undrawn-prose.ts'
 
@@ -100,6 +100,8 @@ export interface ClaudeTurnMarker {
 }
 
 export interface ClaudeActivityStepMarker {
+  /** The part before this compaction, or the tail after the last one. */
+  readonly beforeCompaction?: string
   readonly turn: number
   readonly step: number
 }
@@ -751,9 +753,14 @@ export function transcriptItemsForStep(
       }
       continue
     }
+    if (compactionCut(activity) !== undefined) {
+      flushGroup()
+      continue
+    }
     if (activity.kind === 'compaction') {
       flushGroup()
-      items.push({ kind: 'compaction', ordinal: activity.ordinal, compaction: compactionOf(activity) })
+      // Older sessions and Hosts without plugin records keep their divider.
+      if (!activity.anchored) items.push({ kind: 'compaction', ordinal: activity.ordinal, compaction: compactionOf(activity) })
       continue
     }
     if (activity.kind === 'tool-call' && activity.toolUseId !== undefined && activity.toolName !== undefined) {
@@ -941,6 +948,24 @@ function attachAgents(
   }
 }
 
+function compactionCut(activity: ClaudeActivityEvent): string | undefined {
+  return activity.kind === 'status' && activity.anchored && activity.detail?.startsWith(COMPACTION_FLOW_PREFIX)
+    ? activity.detail : undefined
+}
+
+/** Slice after folding: a result after a compaction still belongs to its earlier call. */
+export function activitySlice(items: readonly ClaudeTranscriptItem[], activities: readonly ClaudeActivityEvent[], before?: string): readonly ClaudeTranscriptItem[] {
+  let from = 0
+  for (const activity of activities) {
+    const id = compactionCut(activity)
+    if (id === undefined) continue
+    if (id === before) return items.filter(item => item.ordinal >= from && item.ordinal < activity.ordinal)
+    from = activity.ordinal + 1
+  }
+  if (before !== undefined) return []
+  return from === 0 ? items : items.filter(item => item.ordinal >= from)
+}
+
 interface ClaudeActivityStepState extends ClaudeActivityStepMarker {
   readonly anchorSeq: number
   readonly assistantSeq?: number
@@ -952,6 +977,8 @@ export const claudeActivityStepDefinition: ConversationNodeDefinition<ClaudeActi
   kind: 'claude-activity-step',
   target: 'chat',
   match(event) {
+    const cut = compactionRecord(event)
+    if (cut?.phase === 'started' && cut.id.startsWith(COMPACTION_FLOW_PREFIX)) return { id: cut.id, role: 'start' }
     if (event.type === 'step/start') return { id: `${event.data.turn}:${event.data.step}`, role: 'start' }
     if (event.type === 'step/end') return { id: `${event.data.turn}:${event.data.step}`, role: 'update' }
     if (event.type !== 'assistant/message' || !isClaudeProvider(event.data.message.source.provider)) return null
@@ -962,6 +989,8 @@ export const claudeActivityStepDefinition: ConversationNodeDefinition<ClaudeActi
     return { id: `${event.data.turn}:${event.data.step}`, role: 'update' }
   },
   start(_context, match) {
+    const cut = compactionRecord(match.event)
+    if (cut !== undefined) return { turn: cut.turn, step: cut.step, beforeCompaction: cut.id, anchorSeq: match.event.seq - 0.01 }
     if (match.event.type !== 'step/start') throw new Error('Claude activity step requires step/start')
     return {
       turn: match.event.data.turn,
@@ -991,7 +1020,7 @@ export const claudeActivityStepDefinition: ConversationNodeDefinition<ClaudeActi
       anchorSeq: state.anchorSeq,
       location: context.start?.location ?? { kind: 'unresolved' },
       visibility: 'visible',
-      data: { turn: state.turn, step: state.step },
+      data: { turn: state.turn, step: state.step, ...(state.beforeCompaction === undefined ? {} : { beforeCompaction: state.beforeCompaction }) },
     }
   },
 }
@@ -1149,6 +1178,58 @@ export const claudeProseDefinition: ConversationNodeDefinition<ClaudeProseState>
       // folded run with the tool cards, as Host reasoning does.
       ...(state.block.kind === 'text' ? { groupTree: 'turn' as const } : {}),
       data: state.block,
+    }
+  },
+}
+
+interface CompactionRecord {
+  readonly id: string
+  readonly turn: number
+  readonly step: number
+  readonly phase: 'started' | 'ended'
+  readonly error?: string
+}
+
+function compactionRecord(event: ConversationMatch['event']): CompactionRecord | undefined {
+  if ((event.type as string) !== COMPACTION_RECORD_TYPE) return undefined
+  const data = event.data as unknown as Partial<CompactionRecord> | null
+  if (!data || typeof data.id !== 'string' || !data.id || !Number.isSafeInteger(data.turn) || !Number.isSafeInteger(data.step)
+    || (data.phase !== 'started' && data.phase !== 'ended') || (data.error !== undefined && typeof data.error !== 'string')) return undefined
+  return data as CompactionRecord
+}
+
+/** Reuse the Host's progress renderer without changing the model history. */
+export const claudeCompactionDefinition: ConversationNodeDefinition<CompactionRecord> = {
+  kind: 'claude-compaction',
+  target: 'chat',
+  match(event) {
+    const data = compactionRecord(event)
+    if (data === undefined) return null
+    // The activity definition also places the preceding part of a plugin-drawn step here.
+    return { id: data.id, role: data.phase === 'started' ? 'start' : 'update' }
+  },
+  start(_context, match) { return compactionRecord(match.event)! },
+  update(_context, match) { return compactionRecord(match.event)! },
+  buildViewNode(context): ChatConversationViewNode | null {
+    const anchor = context.start ?? context.matches[0]
+    if (anchor === undefined) return null
+    const data = context.state ?? compactionRecord(anchor.event)
+    if (data === undefined) return null
+    const { location } = anchor
+    const closed = (location.kind === 'step' || location.kind === 'turn') && location.turn.status === 'closed'
+    return {
+      key: context.key,
+      kind: 'compaction',
+      id: context.id,
+      target: 'chat',
+      anchorSeq: anchor.event.seq,
+      location,
+      visibility: 'visible',
+      data: {
+        kind: 'compaction-progress',
+        status: data.phase === 'ended' ? 'ended' : closed ? 'interrupted' : 'running',
+        ...(data.error === undefined ? {} : { error: data.error }),
+      },
     }
   },
 }

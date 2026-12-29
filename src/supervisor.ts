@@ -26,7 +26,7 @@ import { AsyncQueue } from './async-queue.ts'
 import { terminalCommand } from './claude-setup.ts'
 import { signInHelp } from './setup-help.ts'
 import { isGatewayModel } from './magpie.ts'
-import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, SESSION_MESSAGE_TOOLS, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode } from './constants.ts'
+import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, COMPACTION_FLOW_PREFIX, COMPACTION_RECORD_TYPE, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, SESSION_MESSAGE_TOOLS, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode } from './constants.ts'
 import {
   currentClaudeActivityCursor,
   latestTurnStarted,
@@ -186,6 +186,8 @@ export interface ClaudeSupervisorConfig {
   /** Whether the running Host loads the native tool rows (`probeNativeToolRows`).
    *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
   nativeToolRows?: () => NativeRowsSupport | undefined
+  /** The Host's ignorable record channel, shared by native rows and compaction. */
+  recordWriter?: typeof pluginRecordWriter
   /** Start Claude through a keeper process outside the Host's service
    *  Read per process start. Undefined: the Host owns it. */
   keeper?: () => KeeperLaunch | undefined
@@ -491,6 +493,10 @@ interface ActiveTurn {
   thinking: string
   /** Newest single-call prompt accounting; what DSH's context meter divides. */
   requestUsage: ClaudeUsage | undefined
+  record: ReturnType<typeof pluginRecordWriter>
+  compacting?: { readonly id: string; readonly turn: number; readonly step: number }
+  /** The success status and the boundary can arrive in either order. */
+  awaitingBoundary?: boolean
   /** The last compaction inside the turn: the request sample that it made out
    *  of date, which no later step or row repeats, and the size it left. */
   compaction?: { readonly usage: ClaudeUsage | undefined; readonly postTokens: number | undefined }
@@ -2187,6 +2193,7 @@ export class ClaudeSupervisor {
     const active = this.#entries.get(agent.id as string)?.active
     const summary = 'DSH ended the step before this tool answered'
     if (active?.agent !== agent || !active.steps?.hostResult(callId, summary)) return
+    this.#endCompaction(active, 'Compaction interrupted')
     active.rows?.settleStep(summary)
   }
 
@@ -2643,6 +2650,7 @@ export class ClaudeSupervisor {
     const active: ActiveTurn = {
       agent: request.agent,
       cursor,
+      record: (this.#config.recordWriter ?? pluginRecordWriter)(request.agent.session),
       progressOrdinals: new Map(),
       placedRows: new Map(),
       native: (request.renderMode ?? this.#config.renderMode ?? DEFAULT_CLAUDE_RENDER_MODE) === 'native',
@@ -2681,7 +2689,7 @@ export class ClaudeSupervisor {
         request.agent.session as never,
         () => active.cursor,
         { provider: CLAUDE_CODE_PROVIDER, model },
-        pluginRecordWriter(request.agent.session),
+        active.record,
         {
           waits: () => active.steps?.between !== true,
           open: () => active.steps?.between !== true || stepIsOpen(request.agent.session.snapshotEvents(), active.cursor),
@@ -2694,6 +2702,7 @@ export class ClaudeSupervisor {
     }
     if (active.native && request.proxiedTools !== undefined && request.proxiedTools.size > 0) {
       active.steps = new NativeSteps(request.proxiedTools, calls => {
+        this.#endCompaction(active, 'Compaction interrupted')
         // The prose before the calls is the step's own message.
         const prose = [...active.stepProse.splice(0), ...active.segment.splice(0)].filter(block => !active.liveDrawn.has(block))
         active.liveText.clear()
@@ -3834,7 +3843,11 @@ export class ClaudeSupervisor {
     // From the start of its next request on: the marks to cut that request back
     // to (`request`) are taken there.
     if ((message.kind === 'text-delta' || message.kind === 'assistant-text' || message.kind === 'thinking' || message.kind === 'tool-call'
-      || (message.kind === 'request-timing' && message.phase === 'start')) && message.parentToolUseId === undefined) await this.#settleUnattributed(active)
+      || (message.kind === 'request-timing' && message.phase === 'start')) && message.parentToolUseId === undefined) {
+      // A later boundary belongs to a different request.
+      if (active.awaitingBoundary) active.awaitingBoundary = false
+      await this.#settleUnattributed(active)
+    }
 
     switch (message.kind) {
       case 'text-delta':
@@ -4059,13 +4072,26 @@ export class ClaudeSupervisor {
         if (prompt > 0) active.requestUsage = message.usage
         return
       }
-      case 'compaction':
-        // Close the open prose span first: compaction sits *between* what was
-        // said before and after it, never inside one text segment.
-        this.#closeTranscriptTextSegment(active)
+      case 'compaction-start':
+        await this.#startCompaction(active)
+        return
+      case 'compaction-end':
+        if (active.compacting !== undefined) {
+          this.#endCompaction(active, message.failed ? 'Compaction failed' : undefined)
+          active.awaitingBoundary = !message.failed
+        }
+        return
+      case 'compaction': {
+        // A resumed CLI can send only the boundary. A preceding success
+        // status already closed its row; never open a second one for it.
+        if (active.aborted || entry.state === 'disposed') return
+        const anchored = active.awaitingBoundary || active.compacting !== undefined || await this.#startCompaction(active)
+        this.#endCompaction(active)
+        active.awaitingBoundary = false
         active.compaction = { usage: active.requestUsage, postTokens: message.postTokens }
         await this.#appendActivity(active, {
           kind: 'compaction',
+          ...(anchored ? { anchored: true as const } : {}),
           phase: 'completed',
           title: 'Claude compacted the conversation',
           detail: {
@@ -4076,6 +4102,7 @@ export class ClaudeSupervisor {
           },
         })
         return
+      }
       case 'unknown':
         // The CLI grows message types steadily, and a new one arrives in batches
         // of identical frames. One row per type is the evidence worth keeping;
@@ -4670,6 +4697,7 @@ export class ClaudeSupervisor {
     result: Extract<NormalizedSdkMessage, { kind: 'result' }>,
   ): Promise<void> {
     if (entry.active !== active) return
+    this.#endCompaction(active, result.success ? undefined : 'Compaction failed')
     if (active.aborted) {
       await this.#upsertTranscriptText(active)
       await this.#flushTranscript(active)
@@ -4979,6 +5007,49 @@ export class ClaudeSupervisor {
     }
   }
 
+  /** Close the preceding text before placing the progress row. */
+  async #startCompaction(active: ActiveTurn): Promise<boolean> {
+    if (active.compacting !== undefined || active.aborted || active.phase === 'preparing') return false
+    if (this.#entries.get(active.agent.id as string)?.active !== active) return false
+    active.awaitingBoundary = false
+    this.#closeTranscriptTextSegment(active)
+    if (active.record === undefined) return false
+    const { turn, step } = active.cursor
+    const id = active.native ? randomUUID() : COMPACTION_FLOW_PREFIX + randomUUID()
+    const row = { id, turn, step }
+    try {
+      if (!stepIsOpen(active.agent.session.snapshotEvents(), row)) return false
+      if (active.segment.length > 0 && active.rows?.settleProse(active.segment)) {
+        active.segment.length = 0
+        this.#liveReset(active)
+      }
+      active.record(COMPACTION_RECORD_TYPE, { ...row, phase: 'started' })
+    } catch {
+      // A Host that refuses records still gets the sidecar boundary.
+      return false
+    }
+    active.compacting = row
+    if (!active.native) {
+      // The plugin draws a whole step at its tail. Split it at this record
+      // so its earlier text and tool cards stay above the Host row.
+      await this.#appendSafely(active, { kind: 'status', title: 'Claude Code compacting', detail: id, anchored: true })
+    }
+    return true
+  }
+
+  /** Settle before releasing the step. A crash leaves the start in a closed turn. */
+  #endCompaction(active: ActiveTurn, error?: string): void {
+    const row = active.compacting
+    if (row === undefined) return
+    delete active.compacting
+    try {
+      if (!stepIsOpen(active.agent.session.snapshotEvents(), row)) return
+      active.record?.(COMPACTION_RECORD_TYPE, { ...row, phase: 'ended', ...(error === undefined ? {} : { error }) })
+    } catch {
+      // The Client shows an unmatched start as interrupted when the turn closes.
+    }
+  }
+
   #closeTranscriptTextSegment(active: ActiveTurn): void {
     void this.#flushTranscript(active)
     active.transcriptText = ''
@@ -5222,6 +5293,7 @@ export class ClaudeSupervisor {
     if (active === undefined || entry.state === 'interrupting') return
     entry.state = 'interrupting'
     active.aborted = true
+    this.#endCompaction(active, 'Compaction stopped')
     // Before the output ends: the Host writes step/end as soon as the stream
     // finishes, and an open tool row under it breaks the next load.
     this.#writeSegment(active)
@@ -5280,6 +5352,7 @@ export class ClaudeSupervisor {
 
   async #handleDisconnect(entry: SupervisorEntry, error: unknown): Promise<void> {
     const active = entry.active
+    if (active !== undefined) this.#endCompaction(active, 'Compaction interrupted')
     // A kept Claude that ends before the turn a restart cut short ended (no
     // DSH turn drew it yet, the one that draws it is still open, or no DSH
     // turn opened and it runs unshown) goes on with nothing: the Host's
@@ -5376,6 +5449,7 @@ export class ClaudeSupervisor {
     if (this.#entries.get(entry.sessionId) === entry) this.#entries.delete(entry.sessionId)
     this.#logger?.warn(`dsh-claude: stopping Claude Code for ${entry.sessionId}: ${error.message}`)
     // First, so that the turn fails with this and not as an abort.
+    if (entry.active !== undefined) this.#endCompaction(entry.active, 'Compaction interrupted')
     entry.active?.output.fail(error)
     // A Claude that may close down by itself reports to Anthropic once more.
     entry.process?.kill('SIGKILL')
@@ -5387,6 +5461,7 @@ export class ClaudeSupervisor {
   async #disposeEntry(entry: SupervisorEntry, reason: string): Promise<void> {
     if (entry.state === 'disposed') return
 
+    if (entry.active !== undefined) this.#endCompaction(entry.active, 'Compaction interrupted')
     entry.disposeReason = reason
     entry.regionWatch?.release()
     // Every end is traced: the plugin logger reaches no file, and an idle
@@ -5472,7 +5547,7 @@ void import(SESSION_STORE_PACKAGE)
     }
   })
 
-/** Appends plugin records (prose, call, recap) to `session`, or undefined on a Host without them. */
+/** Appends plugin records (prose, call, compaction, recap) to `session`, or undefined on a Host without them. */
 export function pluginRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined {
   const append = (dshSession as { appendPluginRecord?: AppendPluginRecord }).appendPluginRecord ?? storeAppendPluginRecord
   return typeof append === 'function' ? (type, data) => append(session as never, type as never, data as never) : undefined

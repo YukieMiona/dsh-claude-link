@@ -11,7 +11,9 @@ import type {
 import type { ClaudeActivityEvent, ClaudeTaskInfo } from '../src/events.ts'
 import type { ClaudeActivityChatData } from '../src/client/conversation-sidecar.ts'
 import {
+  activitySlice,
   claudeActivityStepDefinition,
+  claudeCompactionDefinition,
   claudeProseDefinition,
   claudeTurnDefinition,
   selectClaudeTurn,
@@ -24,6 +26,9 @@ import {
   ClaudeTranscriptToolItem,
 } from '../src/client/ClaudeActivityNode.tsx'
 import { loadConversationNodeAssembler } from './conversation-assembler.ts'
+import { compactionDefinition } from '@deepseek-ai/dsh-client-ui-chat/src/client/conversation-nodes/compaction.ts'
+import { orderedVisibleChatNodes } from '@deepseek-ai/dsh-client-ui-chat/src/client/conversation-nodes/chat-snapshot-builder.ts'
+import { COMPACTION_RECORD_TYPE } from '../src/constants.ts'
 
 const taskCall: ClaudeActivityEvent = {
   turn: 2, step: 1, ordinal: 1, kind: 'tool-call', phase: 'started',
@@ -153,7 +158,7 @@ async function conversationAssembler(): Promise<InstanceType<typeof Conversation
   }
   const assembler = new Assembler(
     {
-      entries: () => [claudeTurnDefinition, claudeActivityStepDefinition, claudeProseDefinition, userTestDefinition, assistantTestDefinition],
+      entries: () => [claudeTurnDefinition, claudeActivityStepDefinition, claudeProseDefinition, claudeCompactionDefinition, compactionDefinition, userTestDefinition, assistantTestDefinition],
       fallbackEntry: () => undefined,
     },
     { entries: () => [timelineView, chatView] },
@@ -173,6 +178,73 @@ async function projectConversation(events: readonly unknown[]): Promise<TestProj
     chat: assembler.snapshot('chat') as readonly ChatConversationViewNode[],
   }
 }
+
+describe('Claude compaction rows', () => {
+  const step = { turn: 1, step: 1 }
+  const start = { type: COMPACTION_RECORD_TYPE, seq: 3, time: 3, ignorable: true, data: { ...step, id: 'flow:first', phase: 'started' } }
+  const history = [
+    { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+    { type: 'step/start', seq: 2, time: 2, data: step },
+    start,
+  ]
+  const ended = { ...start, seq: 4, time: 4, data: { ...start.data, phase: 'ended' } }
+  const closed = [
+    { type: 'step/end', seq: 5, time: 5, data: step },
+    { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'interrupted' } } },
+  ]
+
+  it('updates the same Host progress node on the live page and after reload', async () => {
+    expect(compactionDefinition.match(start as never)).toBeNull()
+    const assembler = await conversationAssembler()
+    const rows = () => orderedVisibleChatNodes(assembler.snapshot('chat') as ChatConversationViewNode[])
+    assembler.replaceWindow(history.map(event => ({ event, view: undefined })) as never, false)
+    assembler.flush()
+    expect(rows().map(node => node.kind)).toEqual(['claude-activity-step', 'compaction', 'claude-activity-step'])
+    const progress = rows()[1]!
+    expect(progress).toMatchObject({ anchorSeq: 3, data: { kind: 'compaction-progress', status: 'running' } })
+    expect(progress.groupTree).toBeUndefined()
+    assembler.append({ event: ended, view: undefined } as never)
+    assembler.flush()
+    const done = { key: progress.key, anchorSeq: 3, data: { kind: 'compaction-progress', status: 'ended' } }
+    expect(rows().filter(node => node.kind === 'compaction')).toMatchObject([done])
+    const reload = await projectConversation([...history, ended, ...closed])
+    expect(reload.chat.filter(node => node.kind === 'compaction')).toMatchObject([done])
+  })
+
+  it('shows a failed end and interrupts an unpaired start when the turn closes', async () => {
+    const failed = { ...ended, data: { ...ended.data, error: 'Compaction failed' } }
+    const row = async (tail: object[]) => (await projectConversation([...history, ...tail])).chat.find(node => node.kind === 'compaction')
+    expect((await row([failed, ...closed]))?.data).toEqual({ kind: 'compaction-progress', status: 'ended', error: 'Compaction failed' })
+    expect((await row(closed))?.data).toEqual({ kind: 'compaction-progress', status: 'interrupted' })
+    const assembler = await conversationAssembler()
+    assembler.replaceWindow(history.map(event => ({ event, view: undefined })) as never, false)
+    assembler.flush()
+    for (const event of closed) assembler.append({ event, view: undefined } as never)
+    assembler.flush()
+    const nodes = assembler.snapshot('chat') as ChatConversationViewNode[]
+    expect(nodes.find(node => node.kind === 'compaction')?.data).toEqual({ kind: 'compaction-progress', status: 'interrupted' })
+  })
+
+  it('keeps earlier cards and text before each row, and only draws legacy dividers', () => {
+    const activities = [
+      { kind: 'text', text: 'Before' },
+      { kind: 'tool-call', toolName: 'Read', toolUseId: 'first' },
+      { kind: 'status', anchored: true, detail: 'flow:first' },
+      { kind: 'compaction', anchored: true },
+      { kind: 'tool-result', toolUseId: 'first', phase: 'completed' },
+      { kind: 'tool-call', toolName: 'Read', toolUseId: 'next' },
+      { kind: 'status', anchored: true, detail: 'flow:next' },
+      { kind: 'text', text: 'After' },
+    ].map((row, ordinal) => ({ ...step, ordinal, ...row })) as ClaudeActivityEvent[]
+    const items = transcriptItemsForStep(activities, 1, 1)
+    const slice = (id?: string) => activitySlice(items, activities, id).map(item => item.ordinal)
+    expect(slice('flow:first')).toEqual([0, 1])
+    expect(slice('flow:next')).toEqual([5])
+    expect(slice()).toEqual([7])
+    expect(items.some(item => item.kind === 'compaction')).toBe(false)
+    expect(transcriptItemsForStep([{ ...step, ordinal: 3, kind: 'compaction' }], 1, 1)[0]?.kind).toBe('compaction')
+  })
+})
 
 describe('Claude sidecar conversation projection', () => {
   // Through the real assembler: a marked prose row is claimed by the plugin

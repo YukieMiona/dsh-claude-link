@@ -31,7 +31,7 @@ import { deriveTeam } from '../src/client/team.ts'
 import { teammateTranscript } from '../src/client/conversation-sidecar.ts'
 import { openPage, paragraphs, type LogEvent } from './turn-tail-page.tsx'
 import type { ClaudeActivityInput } from '../src/events.ts'
-import { LATE_ORDINAL_BASE, type ClaudeRenderMode } from '../src/constants.ts'
+import { COMPACTION_RECORD_TYPE, LATE_ORDINAL_BASE, PROSE_RECORD_TYPE, type ClaudeRenderMode } from '../src/constants.ts'
 import {
   CLAUDE_INTERRUPT_TIMEOUT_MS,
   CLAUDE_METADATA_TIMEOUT_MS,
@@ -4559,6 +4559,188 @@ describe('Claude native renderer mirroring', () => {
   const rowsOf = (events: readonly unknown[]) => (events as Row[]).filter(event =>
     event.type === 'tool/call' || event.type === 'tool/result'
     || (event.type === 'assistant/message' && (event.data.message as { content: { type: string }[] }).content[0]?.type === 'tool-call'))
+
+  describe('Claude compaction progress', () => {
+    const status = (fields: object) => ({ type: 'system', subtype: 'status', ...fields }) as SDKMessage
+    const starting = status({ status: 'compacting' })
+    const success = status({ status: null, compact_result: 'success' })
+    const boundary = { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto' } } as SDKMessage
+
+    async function open(mode: ClaudeRenderMode = 'native', proxiedTools?: ReadonlySet<string>) {
+      const transport = factory()
+      const owner = fakeAgent()
+      const runtime = mode === 'native' ? nativeRows(transport.create) : supervisor(transport.create)
+      onTestFinished(() => runtime.dispose())
+      const rows = owner.events as Row[]
+      Object.assign(configs.get(runtime)!, {
+        recordWriter: () => (type: string, data: Record<string, unknown>) => {
+          const record = { type, data, seq: rows.length, time: Date.now(), ignorable: true }
+          rows.push(record)
+          return record.seq
+        },
+      })
+      const controller = new AbortController()
+      const output = await runtime.runTurn({ agent: owner.agent, prompt: 'work', signal: controller.signal, proxiedTools })
+      const query = transport.queries[0]!
+      query.push(init())
+      const records = () => rows.filter(row => row.type === COMPACTION_RECORD_TYPE).map(row => row.data)
+      return { runtime, agent: owner.agent, rows, query, controller, output, records }
+    }
+
+    it.each(['native', 'plugin'] as const)('places a single row for either signal order in %s mode', async mode => {
+      const { runtime, rows, query, output, records } = await open(mode)
+      query.push(delta('Before.'))
+      query.push(toolCallMessage)
+      query.push(toolResultMessage)
+      query.push(delta('Still before.'))
+      query.push(starting)
+      query.push(starting)
+      await vi.waitFor(() => expect(records()).toHaveLength(1))
+      const first = { id: records()[0]!.id, turn: 1, step: 1 }
+      expect(records()).toEqual([{ ...first, phase: 'started' }])
+      query.push(success)
+      await vi.waitFor(() => expect(records()).toHaveLength(2))
+      query.push(boundary)
+      query.push(delta('Between.'))
+      query.push(starting)
+      query.push(boundary)
+      query.push(success)
+      query.push(delta('After.'))
+      query.push(result('After.'))
+      const stream = await collect(output)
+      const second = { ...first, id: records()[2]!.id }
+      expect(second.id).not.toBe(first.id)
+      expect(records()).toEqual([
+        { ...first, phase: 'started' }, { ...first, phase: 'ended' },
+        { ...second, phase: 'started' }, { ...second, phase: 'ended' },
+      ])
+      const { activities } = await projection(runtime)
+      expect(activities.filter(row => row.kind === 'compaction').map(row => row.anchored)).toEqual([true, true])
+      if (mode === 'native') {
+        expect(rows.flatMap(row => row.type === PROSE_RECORD_TYPE ? [row.data.text]
+          : row.type === COMPACTION_RECORD_TYPE ? [row.data.phase]
+            : row.type === 'tool/call' ? ['call'] : []))
+          .toEqual(['Before.', 'call', 'Still before.', 'started', 'ended', 'Between.', 'started', 'ended'])
+        expect(stream.filter(event => event.type === 'blocks')).toEqual([{ type: 'blocks', blocks: [{ type: 'text', text: 'After.' }] }])
+      } else {
+        expect(activities.filter(row => row.kind === 'status' && row.anchored).map(row => row.detail)).toEqual([first.id, second.id])
+        expect(stream).toContainEqual({ type: 'answer', text: 'After.' })
+      }
+    })
+
+    it('keeps the legacy divider when the Host refuses the progress record', async () => {
+      const transport = factory()
+      const owner = fakeAgent()
+      const runtime = supervisor(transport.create)
+      onTestFinished(() => runtime.dispose())
+      Object.assign(configs.get(runtime)!, { recordWriter: () => () => { throw new Error('not a store session') } })
+      const output = await runtime.runTurn({ agent: owner.agent, prompt: 'work' })
+      const query = transport.queries[0]!
+      query.push(init())
+      query.push(starting)
+      query.push(boundary)
+      query.push(result())
+      await collect(output)
+      const { activities } = await projection(runtime)
+      expect(activities.filter(row => row.kind === 'compaction').map(row => row.anchored)).toEqual([undefined])
+    })
+
+    it('closes a boundary without a start and records a failed attempt without the raw error', async () => {
+      const { query, output, records } = await open()
+      query.push(boundary)
+      query.push(starting)
+      query.push(status({ status: null, compact_result: 'failed', compact_error: 'private diagnostic' }))
+      query.push(result())
+      await collect(output)
+      expect(records().map(data => [data.phase, data.error])).toEqual([
+        ['started', undefined], ['ended', undefined], ['started', undefined], ['ended', 'Compaction failed'],
+      ])
+      expect(records()[0]!.id).toBe(records()[1]!.id)
+      expect(records()[2]!.id).toBe(records()[3]!.id)
+    })
+
+    it.each(['complete', 'failure', 'stop', 'disconnect', 'dispose', 'unload'])('settles before the turn ends: %s', async end => {
+      const { runtime, query, output, records, controller } = await open()
+      query.push(starting)
+      await vi.waitFor(() => expect(records()).toHaveLength(1))
+      const settled = collect(output).then(() => 'complete', () => 'failed')
+      if (end === 'complete') query.push(result())
+      if (end === 'failure') query.push({ ...result(''), subtype: 'error_during_execution', is_error: true, errors: ['failed'] } as SDKMessage)
+      if (end === 'stop') controller.abort()
+      if (end === 'disconnect') query.fail(new Error('lost process'))
+      if (end === 'dispose') await runtime.disposeSession('dsh-session-1')
+      if (end === 'unload') await runtime.dispose()
+      expect(await settled).toBe(end === 'complete' ? 'complete' : 'failed')
+      const row = { id: records()[0]!.id, turn: 1, step: 1 }
+      expect(records()).toEqual([
+        { ...row, phase: 'started' },
+        { ...row, phase: 'ended', ...(end === 'complete' ? {} : { error: expect.any(String) }) },
+      ])
+    })
+
+    it('settles an open row before handing a step to the Host and uses the new step after it', async () => {
+      const { runtime, agent, rows, query, output, records } = await open('native', new Set(['Bash']))
+      query.push(starting)
+      query.push(toolCallMessage)
+      query.push(toolResultMessage)
+      const iterator = output[Symbol.asyncIterator]()
+      expect((await iterator.next()).value.type).toBe('tool-calls')
+      expect(records()).toMatchObject([
+        { step: 1, phase: 'started' }, { step: 1, phase: 'ended', error: 'Compaction interrupted' },
+      ])
+      await runtime.proxyResult(agent, output, 'tool-1', new AbortController().signal)
+      rows.push({ type: 'step/end', seq: rows.length, data: { turn: 1, step: 1 } })
+      rows.push({ type: 'step/start', seq: rows.length, data: { turn: 1, step: 2 } })
+      expect(runtime.continueTurn(agent)).toBe(true)
+      query.push(boundary)
+      query.push(result())
+      await collect(output)
+      expect(records().slice(2)).toMatchObject([{ step: 2, phase: 'started' }, { step: 2, phase: 'ended' }])
+    })
+
+    it('never appends a late end or another start to a closed step', async () => {
+      const { query, records, rows, output } = await open()
+      query.push(starting)
+      await vi.waitFor(() => expect(records()).toHaveLength(1))
+      rows.push({ type: 'step/end', seq: rows.length, data: { turn: 1, step: 1 } })
+      query.push(success)
+      query.push(starting)
+      query.push(boundary)
+      query.push(result())
+      await collect(output)
+      expect(records()).toHaveLength(1)
+    })
+
+    it.runIf(existsSync(HOST_ENTRY))('loads through the Host without a summary, including a crash after start', async () => {
+      const { rows, query, output } = await open()
+      query.push(delta('A note.'))
+      query.push(starting)
+      query.push(boundary)
+      query.push(result())
+      await collect(output)
+      expect(rows.filter(row => row.type === COMPACTION_RECORD_TYPE)).toHaveLength(2)
+      expect(rows.some(row => row.type.startsWith('compaction/') || row.type === 'user/message')).toBe(false)
+      const loader = (await hostLogLoader(HOST_ENTRY))!
+      const time = 1_700_000_000_000
+      for (const interrupted of [false, true]) {
+        const restore = loader.createRestore({
+          type: 'session', version: loader.currentVersion, id: 'session-00000000-0000-4000-8000-000000000003',
+          createdAt: time, cwd: '/', isSeeded: false, delegationDepth: 0, agentPreset: 'claude',
+        }, { recovery: 'strict', validation: 'transformed' })
+        const events = [
+          ...rows.filter(row => !interrupted || row.data.phase !== 'ended'),
+          { type: 'step/end', data: { turn: 1, step: 1 } },
+          { type: 'turn/end', data: { turn: 1, reason: { kind: interrupted ? 'interrupted' : 'completed' } } },
+        ]
+        for (const [seq, event] of events.entries()) {
+          const line = JSON.parse(JSON.stringify({ ...event, seq, time: time + seq }))
+          loader.admitRow(line)
+          restore.decodeRow(line)
+        }
+        loader.assertRelationships(restore.finish())
+      }
+    })
+  })
 
   it('draws the notes on a plan, which the Host never gets', async () => {
     const transport = factory()

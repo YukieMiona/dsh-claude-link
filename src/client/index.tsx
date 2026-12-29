@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import { claudeActivityStepDefinition, claudeCallDefinition, claudeProseDefinition, claudeRecapDefinition, claudeTurnDefinition, watchClaudeProse } from './conversation-sidecar.ts'
+import { claudeActivityStepDefinition, claudeCallDefinition, claudeCompactionDefinition, claudeProseDefinition, claudeRecapDefinition, claudeTurnDefinition, watchClaudeProse } from './conversation-sidecar.ts'
 import { ClaudeActivityTail, type ClaudeActivityTailInjected } from './ClaudeActivityTail.tsx'
 import { ClaudeActivityNode, ClaudeCallNode, ClaudeProseNode, type ClaudeActivityNodeInjected } from './ClaudeActivityNode.tsx'
 import { CLAUDE_TOOL_ROWS, ClaudeToolRow } from './ClaudeToolRow.tsx'
@@ -305,6 +305,7 @@ export function apply(ctx: Context): void {
     ctx.effect(() => uiConversation.events.register(claudeActivityStepDefinition), 'dsh-claude: Claude activity flow node')
     ctx.effect(() => uiConversation.events.register(claudeProseDefinition), 'dsh-claude: Claude prose between tool cards')
     ctx.effect(() => uiConversation.events.register(claudeCallDefinition), 'dsh-claude: plugin-drawn calls in call order')
+    ctx.effect(() => uiConversation.events.register(claudeCompactionDefinition), 'dsh-claude: compaction progress')
     ctx.effect(() => uiConversation.events.register(claudeRecapDefinition), 'dsh-claude: away recap line')
   }
   // The transcript node is always registered. Which renderer actually draws a
