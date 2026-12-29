@@ -637,6 +637,7 @@ declare const en: {
   readonly toolCronDelete: "Delete schedule";
   readonly toolMonitor: "Monitor";
   readonly toolScheduleWakeup: "Set next wake-up";
+  readonly toolListen: "Listen to a sound";
   readonly toolTaskPending: "not started";
   readonly toolTaskDeleted: "deleted";
   readonly teammatePanelTitle: "Teammate";

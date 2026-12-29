@@ -1042,6 +1042,9 @@ declare class ClaudeSupervisor {
   subscribeProcessWait(listener: (sessionId: string) => void): () => void;
   /** The model and the effort of the turn that runs; undefined between turns. */
   turnModel(sessionId: string): ClaudeTurnModel | undefined;
+  /** The model of the session's Claude Code process, also between two turns: a
+   *  subagent in the background calls tools then. */
+  runningModel(sessionId: string): string | undefined;
   /** Calls back when a turn is asked for, when it has its process, and when it ends. */
   subscribeTurnModel(listener: (sessionId: string) => void): () => void;
   /** Start Claude for a session whose next message is being written, so that
