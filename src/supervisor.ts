@@ -26,7 +26,7 @@ import { AsyncQueue } from './async-queue.ts'
 import { terminalCommand } from './claude-setup.ts'
 import { signInHelp } from './setup-help.ts'
 import { isGatewayModel } from './magpie.ts'
-import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, SESSION_MESSAGE_TOOLS, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode } from './constants.ts'
+import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, SESSION_MESSAGE_TOOLS, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode, type ClaudeTurnModel } from './constants.ts'
 import {
   currentClaudeActivityCursor,
   latestTurnStarted,
@@ -1095,6 +1095,7 @@ export class ClaudeSupervisor {
    *  best-effort metadata can still enter the serialized path and fail. */
   readonly #turnAdmissions: TurnAdmission[] = []
   readonly #processWaitListeners = new Set<(sessionId: string) => void>()
+  readonly #turnModelListeners = new Set<(sessionId: string) => void>()
   readonly #metadataAdmissions = new Set<MetadataAdmission>()
   #admissionDrainScheduled = false
   /** Prevent a capacity change between a failed attempt and parking the head
@@ -2211,6 +2212,7 @@ export class ClaudeSupervisor {
   runTurn(request: ClaudeTurnRequest): Promise<AsyncIterable<ClaudeTurnStreamEvent>> {
     const interruption = this.#interruptions.get(request.agent.id as string)
     if (interruption !== undefined) return interruption.then(() => this.runTurn(request))
+    this.#turnModelChanged(request.agent.id as string)
     return new Promise((resolve, reject) => {
       let complete: (() => void) | undefined
       const completion = new Promise<void>(done => { complete = done })
@@ -2261,6 +2263,23 @@ export class ClaudeSupervisor {
   subscribeProcessWait(listener: (sessionId: string) => void): () => void {
     this.#processWaitListeners.add(listener)
     return () => { this.#processWaitListeners.delete(listener) }
+  }
+
+  /** The model and the effort of the turn that runs; undefined between turns. */
+  turnModel(sessionId: string): ClaudeTurnModel | undefined {
+    const entry = this.#entries.get(sessionId)
+    if (entry?.active === undefined) return undefined
+    return { model: entry.model, ...(entry.thinkingMode === undefined ? {} : { effort: entry.thinkingMode }) }
+  }
+
+  /** Calls back when a turn is asked for, and when it has its process. */
+  subscribeTurnModel(listener: (sessionId: string) => void): () => void {
+    this.#turnModelListeners.add(listener)
+    return () => { this.#turnModelListeners.delete(listener) }
+  }
+
+  #turnModelChanged(sessionId: string): void {
+    for (const listener of this.#turnModelListeners) listener(sessionId)
   }
 
   #setProcessWait(admission: TurnAdmission, wait: ClaudeProcessWait | undefined): void {
@@ -2711,6 +2730,7 @@ export class ClaudeSupervisor {
       })
     }
     entry.active = active
+    this.#turnModelChanged(sessionId)
     entry.state = 'running'
     entry.lastUsedAt = Date.now()
     // The guess was at this prompt; it has been answered.

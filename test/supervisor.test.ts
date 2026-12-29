@@ -4460,7 +4460,11 @@ describe('Claude supervisor', () => {
       { type: 'turn/start', data: { turn: 2 }, seq: owner.events.length, time: 3 },
       { type: 'step/start', data: { turn: 2, step: 1 }, seq: owner.events.length + 1, time: 4 },
     )
+    const reported: unknown[] = []
+    runtime.subscribeTurnModel(id => { reported.push(runtime.turnModel(id)?.effort) })
     const second = await runtime.runTurn({ agent: owner.agent, prompt: 'two', thinkingMode: 'xhigh' })
+    // The value of the turn before is gone before the new one is known.
+    expect(reported).toEqual([undefined, 'xhigh'])
     // One process, one context: effort moved through a control request rather
     // than a respawn and a resume from disk.
     expect(transport.queries).toHaveLength(1)
