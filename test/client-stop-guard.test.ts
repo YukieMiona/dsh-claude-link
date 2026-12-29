@@ -33,6 +33,28 @@ describe('the round button of the composer', () => {
     expect(pressed).toEqual(['send', 'stop'])
   })
 
+  it('guards the Stop that the Host shows beside it during the send, each from its own start', async () => {
+    const { button, pressed, becomes, wait } = composer()
+    button.click()
+    const beside = document.createElement('button')
+    beside.className = 'x_primary'
+    beside.innerHTML = STOP
+    beside.addEventListener('click', () => { pressed.push('stop beside') })
+    button.before(beside)
+    await Promise.resolve()
+    wait(100)
+    beside.click()
+    expect(pressed).toEqual(['send'])
+    wait(900)
+    await becomes(STOP)
+    beside.click()
+    button.click()
+    expect(pressed).toEqual(['send', 'stop beside'])
+    wait(STOP_GUARD_MS)
+    button.click()
+    expect(pressed).toEqual(['send', 'stop beside', 'stop'])
+  })
+
   it('stops at once when no send came before', async () => {
     const { button, pressed, becomes } = composer()
     await becomes(STOP)
