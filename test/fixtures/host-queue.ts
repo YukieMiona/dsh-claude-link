@@ -35,6 +35,8 @@ export class HostProcess {
   records = true
   readonly #queues: Record<Target, UserMessage[]> = { 'next-turn': [], 'next-step': [] }
   readonly #listeners = new Map<string, Set<Listener>>()
+  /** Whether new input opens a turn by itself, as in the real driver. */
+  drives = false
   #appending = false
   #turn = 0
   #live = false
@@ -64,7 +66,10 @@ export class HostProcess {
         append: (target: Target, message: UserMessage) => { splice(target, queues[target].length, 0, [message]) },
         remove: (id: string) => this.#remove(id),
       },
-      followup: (message: UserMessage) => { splice('next-turn', queues['next-turn'].length, 0, [message]) },
+      followup: (message: UserMessage) => {
+        splice('next-turn', queues['next-turn'].length, 0, [message])
+        if (this.drives && this.agent.status === 'idle') this.startTurn()
+      },
     }) as unknown as Agent
     this.ctx = {
       on: (name: string, listener: Listener) => {
@@ -140,6 +145,7 @@ export class HostProcess {
 
   #setStatus(status: 'idle' | 'running'): void {
     Object.assign(this.agent, { status })
+    this.#emit('agent/status', { agent: this.agent, status })
   }
 
   #remove(id: string): boolean {
@@ -154,7 +160,9 @@ export class HostProcess {
 
   #mutate(target: Target, start: number, count: number, inserted: readonly UserMessage[], discard: boolean): UserMessage[] {
     if (count === 0 && inserted.length === 0) return []
-    const pending = new Set([...this.#queues['next-turn'], ...this.#queues['next-step']].map(message => message.id))
+    // A replacement keeps the id of the message that it takes out.
+    const leaving = new Set(this.#queues[target].slice(start, start + count))
+    const pending = new Set([...this.#queues['next-turn'], ...this.#queues['next-step']].filter(message => !leaving.has(message)).map(message => message.id))
     for (const message of inserted) if (pending.has(message.id)) throw new Error(`message "${message.id}" is already pending`)
     const removed = this.#queues[target].splice(start, count, ...inserted)
     this.append('agent/inbox/spliced', {

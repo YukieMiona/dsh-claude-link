@@ -11,6 +11,11 @@ import { SUPERVISOR_TURN_LABELS } from './turn-labels.ts'
  *  further than this from the moment the stop emptied the queue. */
 const HOST_STOP_LIMIT_MS = 5_000
 
+/** A person who sends a message and stops the turn within this time means the
+ *  message to go first. Counted to the end of the turn, which can follow the
+ *  stop by a second. */
+const SEND_THEN_STOP_MS = 5_000
+
 /** Whether a person sent this message from the page. The page's request id is
  *  the mark: the prompts this plugin writes have the same `user` source, but
  *  no request id. */
@@ -110,6 +115,13 @@ export interface WaitingMessagesHost {
 export function mountWaitingMessages(ctx: Context, host: WaitingMessagesHost): () => void {
   /** By agent, the ids given back. */
   const returned = new WeakMap<Agent, ReadonlySet<string>>()
+  /** By session, the ids that were in a queue before. */
+  const seen = new Map<string, Set<string>>()
+  const isNew = (sessionId: string, id: string): boolean => {
+    const ids = seen.get(sessionId) ?? new Set()
+    seen.set(sessionId, ids)
+    return ids.size !== ids.add(id).size
+  }
 
   const guarded = (agent: Agent, failure: string, step: () => void): void => {
     try {
@@ -125,6 +137,7 @@ export function mountWaitingMessages(ctx: Context, host: WaitingMessagesHost): (
       const lost = messagesLostAtStop(agent.session.snapshotEvents())
       if (lost.length === 0) return
       returned.set(agent, new Set(lost.map(message => message.id as string)))
+      for (const { id } of lost) isNew(agent.id as string, id as string)
       agent.inbox.splice('next-turn', agent.inbox.nextTurn.length, 0, lost)
     })
   }
@@ -168,11 +181,63 @@ export function mountWaitingMessages(ctx: Context, host: WaitingMessagesHost): (
     })
   })
 
+  // A stop keeps the queue and opens no turn. A message sent just before it
+  // then waits until the person finds the button that goes on.
+  // Only its first insertion is a send. An edit, a message the Host gives back,
+  // a move between the queues and the insertion below put it in again.
+  const sent = new Map<string, { readonly id: string; readonly time: number }>()
+  const goOn = new Map<string, string>()
+  const stopSent = ctx.on('session/event', (session, event) => {
+    const sessionId = session.id as string
+    if (event.type === 'agent/inbox/spliced') {
+      for (const { id } of event.data.inserted.filter(isPageMessage)) {
+        if (isNew(sessionId, id as string)) sent.set(sessionId, { id: id as string, time: event.time })
+      }
+    } else if (event.type === 'turn/start') {
+      goOn.delete(sessionId)
+    } else if (event.type === 'turn/end') {
+      const last = sent.get(sessionId)
+      const { reason } = event.data
+      if (last !== undefined && reason.kind === 'aborted' && reason.reason.kind === 'user' && event.time - last.time <= SEND_THEN_STOP_MS) goOn.set(sessionId, last.id)
+      sent.delete(sessionId)
+    }
+  })
+  const stopIdle = ctx.on('agent/status', ({ agent, status }) => {
+    const id = goOn.get(agent.id as string)
+    if (status !== 'idle' || id === undefined) return
+    goOn.delete(agent.id as string)
+    // After the driver's own exit: it may still start the next turn itself.
+    queueMicrotask(() => {
+      if (agent.status !== 'idle' || host.hostStopping()) return
+      guarded(agent, 'a message sent before the stop still waits', () => {
+        const steered = agent.inbox.nextStep.find(message => message.id === id)
+        const last = steered ?? (agent.inbox.nextTurn.some(message => message.id === id) ? agent.inbox.nextTurn.at(-1) : undefined)
+        if (last === undefined || !host.ownsSession(agent)) return
+        // Only a new insertion opens a turn. The last message keeps the order.
+        if (!agent.inbox.remove(last.id)) return
+        try {
+          agent.followup(last)
+        } finally {
+          if (agent.status === 'idle' && !agent.inbox.nextTurn.some(message => message.id === last.id)) agent.inbox.append('next-turn', last)
+        }
+      })
+    })
+  })
+  const stopDisposed = ctx.on('agent/disposed', ({ agent }) => {
+    sent.delete(agent.id as string)
+    goOn.delete(agent.id as string)
+    seen.delete(agent.id as string)
+    return undefined
+  })
+
   for (const agent of ctx.agents.list()) giveBack(agent)
 
   return () => {
     stopCreated()
     stopInserted()
     stopSpliced()
+    stopSent()
+    stopIdle()
+    stopDisposed()
   }
 }

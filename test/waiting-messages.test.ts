@@ -221,3 +221,87 @@ describe('a message that waits when DSH stops', () => {
     expect(second.startTurn()).toBeUndefined()
   })
 })
+
+describe('a message sent just before the person stops the turn', () => {
+  const byUser = { kind: 'aborted', reason: { kind: 'user' } }
+  const running = (options: ConstructorParameters<typeof HostProcess>[1] = {}) => {
+    const host = working(options)
+    host.drives = true
+    return host
+  }
+
+  it('opens the next turn, with older waiting messages before it', async () => {
+    const host = running()
+    host.agent.followup(pageMessage('beta'))
+    host.now += 60_000
+    host.agent.followup(pageMessage('gamma', [{ type: 'image' }]))
+    host.now += 1_240
+    host.endTurn(byUser)
+    expect(host.agent.status).toBe('idle')
+    await settle()
+    expect(host.agent.status).toBe('running')
+    // The turn took beta; gamma is next.
+    expect(host.waiting).toEqual(['gamma'])
+    // The second stop is a stop.
+    host.now += 1_000
+    host.endTurn(byUser)
+    await settle()
+    expect(host.agent.status).toBe('idle')
+    expect(host.waiting).toEqual(['gamma'])
+  })
+
+  it('waits when the stop comes later, when DSH stops, and in a session of another agent', async () => {
+    const late = running()
+    late.agent.followup(pageMessage('beta'))
+    late.now += 6_000
+    late.endTurn(byUser)
+    const other = running({ preset: 'code' })
+    other.agent.followup(pageMessage('beta'))
+    other.endTurn(byUser)
+    const disposed = running()
+    disposed.agent.followup(pageMessage('beta'))
+    disposed.endTurn({ kind: 'aborted', reason: { kind: 'disposed' } })
+    await settle()
+    for (const host of [late, other, disposed]) {
+      expect(host.agent.status).toBe('idle')
+      expect(host.waiting).toEqual(['beta'])
+    }
+  })
+
+  it('takes an edit, and a message the Host gives back, for no send', async () => {
+    const edited = running()
+    const beta = pageMessage('beta')
+    edited.agent.followup(beta)
+    edited.now += 60_000
+    edited.agent.inbox.splice('next-turn', 0, 1, [{ ...beta, content: [{ type: 'text', text: 'beta, edited' }] }] as never)
+    edited.endTurn(byUser)
+    const back = running()
+    const alpha = back.log.flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted : [])[0]!
+    back.now += 60_000
+    back.agent.inbox.splice('next-turn', 0, 0, [alpha])
+    back.endTurn(byUser)
+    await settle()
+    expect([edited.agent.status, back.agent.status]).toEqual(['idle', 'idle'])
+  })
+
+  it('opens the next turn for a message that waited for the next step', async () => {
+    const host = running()
+    const beta = pageMessage('beta')
+    host.agent.followup(beta)
+    host.agent.inbox.remove(beta.id)
+    host.agent.inbox.append('next-step', beta)
+    host.now += 1_000
+    host.endTurn(byUser)
+    await settle()
+    expect(host.agent.status).toBe('running')
+    expect(host.agent.inbox.nextStep).toEqual([])
+  })
+
+  it('opens nothing for a message that the turn already took', async () => {
+    const host = running()
+    host.now += 500
+    host.endTurn(byUser)
+    await settle()
+    expect(host.agent.status).toBe('idle')
+  })
+})
