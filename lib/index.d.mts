@@ -1036,7 +1036,7 @@ declare class ClaudeSupervisor {
   subscribeProcessWait(listener: (sessionId: string) => void): () => void;
   /** The model and the effort of the turn that runs; undefined between turns. */
   turnModel(sessionId: string): ClaudeTurnModel | undefined;
-  /** Calls back when a turn is asked for, and when it has its process. */
+  /** Calls back when a turn is asked for, when it has its process, and when it ends. */
   subscribeTurnModel(listener: (sessionId: string) => void): () => void;
   /** Start Claude for a session whose next message is being written, so that
    *  the start runs while the person types. It takes a free slot only, leaves
