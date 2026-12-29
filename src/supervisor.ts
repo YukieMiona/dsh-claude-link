@@ -26,7 +26,7 @@ import { AsyncQueue } from './async-queue.ts'
 import { terminalCommand } from './claude-setup.ts'
 import { signInHelp } from './setup-help.ts'
 import { isGatewayModel } from './magpie.ts'
-import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode } from './constants.ts'
+import { isClaudeProvider, API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, LATE_ORDINAL_BASE, PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, SESSION_MESSAGE_TOOLS, TASK_TOOL_NAMES, type ClaudeProcessWait, type ClaudeRenderMode } from './constants.ts'
 import {
   currentClaudeActivityCursor,
   latestTurnStarted,
@@ -3943,7 +3943,7 @@ export class ClaudeSupervisor {
           summary: message.parentToolUseId === undefined ? rootCallSummary(message.toolName, message.input) : `Subagent called ${message.toolName}`,
           // A subagent's calls keep their input too: the teammate panel titles
           // each row from it. normalizeActivity caps nested detail small.
-          detail: message.toolName === 'SendMessage' ? this.#withSessionTitle(message.input) : message.input,
+          detail: message.toolName !== undefined && SESSION_MESSAGE_TOOLS.has(message.toolName) ? this.#withSessionTitle(message.input) : message.input,
         })
         // The lead's own list, or the task board every member shares.
         if (message.toolName === 'TodoWrite' && message.parentToolUseId === undefined) {

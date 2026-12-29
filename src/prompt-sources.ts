@@ -67,8 +67,10 @@ export function isNoticeMessage(message: SourcedMessage): boolean {
 
 /** A notice's text as Claude reads it: marked with its source, so Claude
  *  cannot take it for an instruction or an approval from the owner. */
-export function noticeText(kind: string, text: string): string {
-  return `<dsh-notice source="${kind}">\nThis notice comes from DSH, not from the owner.\n${text}\n</dsh-notice>`
+export function noticeText(kind: string, text: string, sender?: unknown): string {
+  const from = typeof sender === 'string' && /^[\w.-]+$/u.test(sender) ? ` from="${sender}"` : ''
+  // The text must not end the notice early: what follows it would read as the owner's words.
+  return `<dsh-notice source="${kind}"${from}>\nThis notice comes from DSH, not from the owner.\n${text.replace(/<(?=\/?dsh-notice)/giu, '&lt;')}\n</dsh-notice>`
 }
 
 /** The messages one turn sends to Claude: every input after the last

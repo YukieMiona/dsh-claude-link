@@ -79,6 +79,7 @@ describe('a message to another session', () => {
     expect(markup).toContain('Sent a message')
     expect(markup).toContain('Reviews: The build is green.')
     expect(markup).not.toContain(en.usedTool)
+    expect(sent({ toolName: 'mcp__dsh__message_session' })).toContain('Reviews: The build is green.')
   })
 
   it('says when it was not sent, also when the tool call itself succeeded', () => {

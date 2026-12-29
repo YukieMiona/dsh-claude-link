@@ -236,7 +236,7 @@ async function resolveMessagePrompt(
       .map(block => block.text)
       .join('\n')
       .trim()
-    return noticeText(String(message.source?.kind), text)
+    return noticeText(String(message.source?.kind), text, (message.source as { senderSessionId?: unknown } | undefined)?.senderSessionId)
   }
 
   const imageRefs = message.content
