@@ -567,7 +567,8 @@ function SubagentRow({ tool, t }: { tool: ClaudeTranscriptTool; t: Translate }) 
   const usage = agent?.usage
   const facts = [
     failed ? t('failed') : stopped ? t('teamStatusStopped') : undefined,
-    usage?.durationMs === undefined || usage.durationMs <= 0 ? undefined : formatTurnDuration(usage.durationMs),
+    // While it runs, the time is the one of its last report, which can be minutes old.
+    running || usage?.durationMs === undefined || usage.durationMs <= 0 ? undefined : formatTurnDuration(usage.durationMs),
     usage?.totalTokens === undefined || usage.totalTokens <= 0 ? undefined : t('turnUsageTokens', { count: formatTokenCount(usage.totalTokens) }),
   ].filter(fact => fact !== undefined)
   // The description of a refused call is a sentence that says so, in English.

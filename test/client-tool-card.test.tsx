@@ -115,6 +115,7 @@ describe('a subagent call', () => {
     const running = renderToStaticMarkup(row({ agent: { taskId: 'a1', status: 'running' } }))
     const done = renderToStaticMarkup(row({ agent: { taskId: 'a1', status: 'completed' } }))
     expect(running).not.toBe(done)
+    expect(renderToStaticMarkup(row({ agent: { taskId: 'a1', status: 'running', usage: { durationMs: 548, totalTokens: 40_000 } } }))).not.toContain('548ms')
     expect(renderToStaticMarkup(row({ agent: { taskId: 'a1', status: 'failed' } }))).toContain('Review the parser · Failed')
     expect(renderToStaticMarkup(row({ agent: { taskId: 'a1', status: 'killed' } }))).toContain('Review the parser · Stopped')
   })
