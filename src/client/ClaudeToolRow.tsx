@@ -74,6 +74,7 @@ export const CLAUDE_TOOL_ROWS: Readonly<Record<string, ToolLook>> = {
   CronList: { title: 'toolCronList' },
   CronDelete: { title: 'toolCronDelete', parts: ({ id }) => [id] },
   Monitor: { title: 'toolMonitor', parts: ({ description, command }) => [description ?? command] },
+  mcp__dsh__listen: { title: 'toolListen', parts: ({ file, question }) => [typeof file === 'string' ? file.split('/').at(-1) : undefined, question] },
   ScheduleWakeup: { title: 'toolScheduleWakeup', parts: ({ reason }) => [reason] },
 }
 
