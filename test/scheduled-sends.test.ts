@@ -68,6 +68,15 @@ describe('scheduled sends', () => {
     expect(h.delivered).toEqual([{ sessionId: 's1', text: expect.stringContaining('was not delivered'), automatic: true }])
   })
 
+  it('tells the sender when its message waited too long', async () => {
+    const h = await harness(false)
+    h.store.relay('s1', 's2', 'The build is green.')
+    h.state.now += SCHEDULED_SEND_STALE_MS + 1
+    h.store.tick()
+    expect(h.store.list('s2')).toEqual([])
+    expect(h.store.list('s1')).toMatchObject([{ text: expect.stringContaining('was not delivered') }])
+  })
+
   it('passes on a message of another session, also after a restart, with its sender', async () => {
     const h = await harness()
     const got: unknown[] = []

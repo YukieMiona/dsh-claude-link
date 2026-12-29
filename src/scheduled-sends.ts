@@ -182,8 +182,13 @@ export class ScheduledSendStore {
   abandon(sessionId: string): void {
     const gone = this.#sends.filter(item => item.sessionId === sessionId)
     for (const send of gone) this.cancel(sessionId, send.id)
+    this.#tellSenders(sessionId, gone)
+  }
+
+  #tellSenders(sessionId: string, gone: readonly ScheduledSend[]): void {
     for (const from of new Set(gone.flatMap(send => send.from === undefined ? [] : [send.from]))) {
-      this.add(from, `DSH could not load ${sessionId}. Your message to it was not delivered.`, this.#now(), undefined, true)
+      const told = this.add(from, `DSH could not load ${sessionId}. Your message to it was not delivered.`, this.#now(), undefined, true)
+      if (typeof told === 'string') this.#logger?.warn(`dsh-claude: ${from} was not told that its message to ${sessionId} is lost: ${told}`)
     }
   }
 
@@ -215,6 +220,7 @@ export class ScheduledSendStore {
           this.#sends = this.#sends.filter(item => item !== send)
           this.#waiting.delete(send.id)
           changed = true
+          this.#tellSenders(send.sessionId, [send])
         } else {
           this.#waiting.add(send.id)
         }
