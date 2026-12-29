@@ -192,7 +192,10 @@ function reservedAliases(models: readonly ModelInfo[]): Set<string> {
 
 export function recordClaudeModels(models: readonly ModelInfo[]): void {
   if (models.length === 0) return
-  cliModels = models
+  // A `modelPicker` setting that names `default` makes the CLI report that row
+  // twice. The Host refuses a whole catalog that holds one id twice.
+  const seen = new Set<string>()
+  cliModels = models.filter(row => !seen.has(row.value) && seen.add(row.value))
   rebuildLineup()
 }
 
@@ -234,6 +237,11 @@ function rebuildLineup(): void {
 export function onClaudeLineup(listener: () => void): () => void {
   lineupListeners.add(listener)
   return () => { lineupListeners.delete(listener) }
+}
+
+/** Whether the CLI's own list holds this spelling. */
+export function isListedByCli(value: string): boolean {
+  return cliModels?.some(row => row.value === value) === true
 }
 
 /** The routes the current lineup asks for: `claude`, then one per upstream in lineup order. */

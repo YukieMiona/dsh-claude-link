@@ -53,6 +53,8 @@ export type GlobalSettingView = {
   kind: 'list'
   value: readonly string[]
   defaultValue?: readonly string[]
+  /** What is on while `value` is empty. */
+  listed?: readonly string[]
   options: readonly GlobalSettingOption[]
   effect: 'immediate' | 'new-session' | 'next-turn' | 'next-worktree' | 'restart'
 }
@@ -74,6 +76,7 @@ export function isGlobalSettingsView(value: unknown): value is GlobalSettingsVie
     const list = item.kind === 'list'
     if (typeof item.key !== 'string'
       || (list ? !strings(item.value) : typeof item.value !== 'string')
+      || (item.listed !== undefined && !strings(item.listed))
       || (item.defaultValue !== undefined && (list ? !strings(item.defaultValue) : typeof item.defaultValue !== 'string'))
       || !['immediate', 'new-session', 'next-turn', 'next-worktree', 'restart'].includes(String(item.effect))) return false
     if (item.kind === 'text') return typeof item.maxLength === 'number' && item.maxLength > 0
@@ -434,7 +437,11 @@ export function ClaudeCodeSettings({ t, pluginConfig, openPluginPage, close }: C
   }
   const closeBypass = (): void => { setBypassPending(false); setBypassAcknowledged(false) }
   /** A list setting (the picker's models): one row with a count, opened in
-   *  place into a checklist, like the tool list. A new choice goes last. */
+   *  place into a checklist, like the tool list. A new choice goes last. An
+   *  empty list means that Claude Code's own models are on, and the boxes show
+   *  that: with all of them clear, ticking one would hide the others. Until
+   *  Claude Code has named its models the boxes are locked. The last box that is
+   *  on stays on, because an empty list would bring them all back. */
   const listRow = (spec: SettingRowSpec, setting: Extract<GlobalSettingView, { kind: 'list' }>, title: string, blocked: boolean): ReactNode => {
     const open = openList === spec.key
     const defaultValue = setting.defaultValue
@@ -442,8 +449,10 @@ export function ClaudeCodeSettings({ t, pluginConfig, openPluginPage, close }: C
     const failure = globalSettingsError?.key === spec.key ? globalSettingsError.failure : undefined
     // Each toggle builds on setting.value, so wait for any save in flight to answer.
     const busy = blocked || savesInFlight > 0
+    const chosen = setting.value.length === 0 ? setting.listed ?? [] : setting.value
     const toggle = (model: string, on: boolean): void => {
-      changeSetting(spec.key, on ? [...setting.value.filter(value => value !== model), model] : setting.value.filter(value => value !== model))
+      const others = chosen.filter(value => value !== model)
+      changeSetting(spec.key, on ? [...others, model] : others)
     }
     return (
       <Fragment key={spec.key}>
@@ -458,8 +467,8 @@ export function ClaudeCodeSettings({ t, pluginConfig, openPluginPage, close }: C
           controlKind={spec.control}
           failure={failure === undefined ? undefined : <span title={failure.detail}>{failureText('saveFailed', failure)}</span>}
           control={(
-            <button type="button" className="dsh-claude-clean-drill" aria-label={`${title}: ${t('listCount', { on: setting.value.length })}`} aria-expanded={open} disabled={blocked} onClick={() => { setOpenList(open ? undefined : spec.key) }}>
-              {t('listCount', { on: setting.value.length })}
+            <button type="button" className="dsh-claude-clean-drill" aria-label={`${title}: ${t('listCount', { on: chosen.length })}`} aria-expanded={open} disabled={blocked} onClick={() => { setOpenList(open ? undefined : spec.key) }}>
+              {t('listCount', { on: chosen.length })}
               <IconChevronRightOutlineRegular />
             </button>
           )}
@@ -468,7 +477,7 @@ export function ClaudeCodeSettings({ t, pluginConfig, openPluginPage, close }: C
           <div className="dsh-claude-clean-rows" data-columns="">
             {setting.options.map(option => (
               <div key={option.value} className="dsh-claude-clean-row" data-dense="" data-list-option={option.value}>
-                <Checkbox checked={setting.value.includes(option.value)} label={settingOptionLabel(spec.key, option, t)} disabled={busy} onChange={on => { toggle(option.value, on) }} />
+                <Checkbox checked={chosen.includes(option.value)} label={settingOptionLabel(spec.key, option, t)} disabled={busy || chosen.length === 0 || (chosen.length === 1 && chosen[0] === option.value)} onChange={on => { toggle(option.value, on) }} />
               </div>
             ))}
           </div>
