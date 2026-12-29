@@ -56,6 +56,44 @@ describe('scheduled sends', () => {
     expect(h.delivered).toEqual([{ sessionId: 's1', text: 'from a script', automatic: true }, { sessionId: 's1', text: 'from the owner' }])
   })
 
+  it('names the sender while a message waits, and tells it when DSH cannot load the receiver', async () => {
+    const h = await harness(false)
+    h.store.add('s2', 'from the owner', h.state.now)
+    expect(h.store.relay('s1', 's2', 'The build is green.')).toBe('waiting')
+    expect(h.store.list('s2')).toMatchObject([{ text: 'from the owner' }, { text: 'The build is green.', from: 's1', waiting: true }])
+    h.store.abandon('s2')
+    expect(h.store.list('s2')).toEqual([])
+    h.state.live = true
+    expect(h.store.tick()).toBe(1)
+    expect(h.delivered).toEqual([{ sessionId: 's1', text: expect.stringContaining('was not delivered'), automatic: true }])
+  })
+
+  it('tells the sender when its message waited too long', async () => {
+    const h = await harness(false)
+    h.store.relay('s1', 's2', 'The build is green.')
+    h.state.now += SCHEDULED_SEND_STALE_MS + 1
+    h.store.tick()
+    expect(h.store.list('s2')).toEqual([])
+    expect(h.store.list('s1')).toMatchObject([{ text: expect.stringContaining('was not delivered') }])
+  })
+
+  it('passes on a message of another session, also after a restart, with its sender', async () => {
+    const h = await harness()
+    const got: unknown[] = []
+    const store = new ScheduledSendStore({ file: h.file, now: () => h.state.now, deliver: (...call) => { if (!h.state.live) return 'unavailable'; got.push(call); return 'sent' } })
+    expect(store.relay('session-a', 's1', 'now')).toBe('sent')
+    h.state.live = false
+    expect(store.relay('session-a', 's1', 'later')).toBe('waiting')
+    expect(store.relay('session-a', 's1', ' ')).toBe('refused')
+    await store.flushed()
+    h.state.live = true
+    const restarted = new ScheduledSendStore({ file: h.file, now: () => h.state.now, deliver: (...call) => { got.push(call); return 'sent' } })
+    await restarted.load()
+    restarted.tick()
+    await restarted.flushed()
+    expect(got).toEqual([['s1', 'now', false, 'session-a'], ['s1', 'later', false, 'session-a']])
+  })
+
   it('keeps a repeating send and folds missed occurrences into one', async () => {
     const h = await harness()
     h.store.add('s1', 'status?', h.state.now + 60_000, 3_600_000)

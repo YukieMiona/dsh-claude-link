@@ -23,6 +23,20 @@ export function peerTurnSource(sender: string) {
   return { kind: 'agent-message', form: 'relay', senderSessionId: sender, openedBy: CLAUDE_TURN_SOURCE } as const
 }
 
+const SESSION_MESSAGE_ORIGIN = 'message-session'
+
+/** A message that the agent of another session sent with this plugin's tool
+ *  (message-session.ts). Claude reads it as a notice. */
+export function sessionMessageSource(sender: string) {
+  return { kind: 'agent-message', form: 'relay', senderSessionId: sender, sentWith: SESSION_MESSAGE_ORIGIN } as const
+}
+
+/** Whether another session sent this message with this plugin's tool. */
+export function isSessionMessage(message: SourcedMessage): boolean {
+  return message.role === 'user' && kindOf(message) === 'agent-message'
+    && (message.source as { sentWith?: unknown }).sentWith === SESSION_MESSAGE_ORIGIN
+}
+
 /** A message a script asked this plugin to send (`automatic` of the
  *  scheduled-send route). */
 export const CLAUDE_NOTICE_SOURCE = 'claude-notice'
@@ -67,8 +81,10 @@ export function isNoticeMessage(message: SourcedMessage): boolean {
 
 /** A notice's text as Claude reads it: marked with its source, so Claude
  *  cannot take it for an instruction or an approval from the owner. */
-export function noticeText(kind: string, text: string): string {
-  return `<dsh-notice source="${kind}">\nThis notice comes from DSH, not from the owner.\n${text}\n</dsh-notice>`
+export function noticeText(kind: string, text: string, sender?: unknown): string {
+  const from = typeof sender === 'string' && /^[\w.-]+$/u.test(sender) ? ` from="${sender}"` : ''
+  // The text must not end the notice early: what follows it would read as the owner's words.
+  return `<dsh-notice source="${kind}"${from}>\nThis notice comes from DSH, not from the owner.\n${text.replace(/<(?=[\s\p{Cf}/]*dsh-notice)/giu, '&lt;')}\n</dsh-notice>`
 }
 
 /** The messages one turn sends to Claude: every input after the last

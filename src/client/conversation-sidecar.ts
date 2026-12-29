@@ -473,6 +473,7 @@ function toolDescription(
       failedAction = task === undefined ? 'stop a task' : `stop task ${task}`
       break
     }
+    case 'mcp__dsh__message_session':
     case 'SendMessage': {
       const to = inputString(input, 'to')
       completed = to === undefined ? 'Sent a message' : `Sent a message to ${to}`

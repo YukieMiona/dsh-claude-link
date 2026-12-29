@@ -5,7 +5,7 @@ import { ToolCallId, createAssistantMessage, createToolResultMessage, type Token
 import type { AskUserQuestionAnswerItem } from '@deepseek-ai/dsh-user-questions'
 import { parseQuestions } from './user-question.ts'
 import { NO_LIMITS, redactText, redactValue, safeDetail } from './events.ts'
-import { CALL_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE } from './constants.ts'
+import { CALL_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE, SESSION_MESSAGE_TOOLS } from './constants.ts'
 
 /**
  * Claude Code's own tool calls written into the Host session log as the
@@ -49,7 +49,7 @@ import { dshToolCardsOn } from './live-settings.ts'
 
 /** Task and Agent cards nest subagent calls. The Host has no Workflow card.
  *  The Host folds a message to another session into "tools used". */
-export const PLUGIN_DRAWN_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'Workflow', 'SendMessage'])
+export const PLUGIN_DRAWN_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'Workflow', ...SESSION_MESSAGE_TOOLS])
 
 /** Bridged DSH tools (`mcp__dsh__<name>`) whose DSH card reads the same
  *  arguments and the same result text the bridge passes through, so the

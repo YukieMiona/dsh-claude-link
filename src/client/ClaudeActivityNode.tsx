@@ -11,7 +11,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ClaudeActivityEvent, ClaudeUsage } from '../events.ts'
-import { PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, TASK_TOOL_NAMES } from '../constants.ts'
+import { PEER_MESSAGE_TITLE, PLAN_FEEDBACK_TITLE, SESSION_MESSAGE_TOOLS, TASK_TOOL_NAMES } from '../constants.ts'
 import type { ClaudeActivityChatData, ClaudeCompaction, ClaudeSubcall, ClaudeTranscriptTool, ClaudeWorkflowView } from './conversation-sidecar.ts'
 import { workflowGlyph, type ClaudeWorkflowAgent } from '../events.ts'
 import { anchoredCalls, anchoredRows, itemsForCall, itemsForRow, transcriptItemsForStep, withoutAnchored } from './conversation-sidecar.ts'
@@ -514,7 +514,7 @@ export function ClaudeTranscriptToolItem({ tool, t, onBackground }: { tool: Clau
 /** The target and the text of a SendMessage call. Undefined for a protocol
  *  message, which has no text. */
 function sentMessage(tool: ClaudeTranscriptTool): { to: string; message: string } | undefined {
-  if (tool.toolName !== 'SendMessage') return undefined
+  if (!SESSION_MESSAGE_TOOLS.has(tool.toolName)) return undefined
   const input = record(parsedValue(tool.input))
   const to = text(input?.to)
   const message = text(input?.message)

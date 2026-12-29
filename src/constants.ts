@@ -223,6 +223,10 @@ export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = [
   'subagent', 'wait_agent', 'list_agents', 'list_subagent_models', 'send_message',
 ]
 
+/** The tools that send a message to another session, as Claude names them:
+ *  Claude Code's own, and the one of message-session.ts. */
+export const SESSION_MESSAGE_TOOLS: ReadonlySet<string> = new Set(['SendMessage', 'mcp__dsh__message_session'])
+
 /** Fields read once at start (the executable handshake, provider routes, the
  *  gateway model refresh, the keeper choice). A change to one restarts the
  *  plugin; the other fields are read at each use and apply to the next session. */

@@ -267,6 +267,7 @@ declare const en: {
   readonly sendLaterAdd: "Schedule";
   readonly sendLaterCancel: "Cancel";
   readonly sendLaterWaiting: "waiting for the session to open";
+  readonly sendLaterFrom: "from another session";
   readonly sendLaterFailed: "Could not save";
   readonly repositoryWorktreeLabel: "Git worktree";
   readonly repositoryChanges: "Changes";

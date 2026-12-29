@@ -168,6 +168,7 @@ describe('DSH tool bridge', () => {
     expect(createDshToolBridge(undefined, () => agent)).toBeUndefined()
     expect(createDshToolBridge(registry(), () => undefined)).toBeUndefined()
     expect(createDshToolBridge(registry(), () => agent, [])).toBeUndefined()
+    expect(createDshToolBridge(registry(), () => agent, [], undefined, [{} as never])).toBeUndefined()
     expect(createDshToolBridge(registry(), () => agent, ['missing'])).toBeUndefined()
     expect(createDshToolBridge(registry(), () => agent)).toMatchObject({ type: 'sdk', name: 'dsh' })
   })

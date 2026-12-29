@@ -56,7 +56,7 @@ export interface ClaudeLoopView {
   /** A `/goal` condition Claude Code is still holding the session to. */
   goal?: ClaudeGoalView
   /** Messages the user asked the Host to send later. */
-  sends?: { id: string; text: string; at: number; repeatMs?: number; waiting?: boolean }[]
+  sends?: { id: string; text: string; at: number; repeatMs?: number; waiting?: boolean; from?: string }[]
 }
 
 export interface ClaudeGoalView {

@@ -1,7 +1,7 @@
 import { Context } from '@deepseek-ai/cordis'
+import { messageSessionTools } from './message-session.ts'
 import { createDshToolBridge, dshToolCaller, type DshToolRegistry } from './dsh-tool-bridge.ts'
 import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
 import { query as claudeQuery } from '@anthropic-ai/claude-agent-sdk'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -75,8 +75,7 @@ import { detectWindowsSystemProxy, withSystemProxy, type ProxyEnv } from './syst
 import { normalizePlanUsage, probePlanUsage, recordPlanUsage, type PlanUsageReport } from './plan-usage.ts'
 import { registerPlanUsageRoute } from './plan-usage-routes.ts'
 import { claudeGateway, claudeLimitResetAt, gatewayProcessEnv, isGatewayModel, readGatewayModels, readMagpieQuotas } from './magpie.ts'
-import { ScheduledSendStore, registerScheduledSendRoute, scheduledSendWaker } from './scheduled-sends.ts'
-import { CLAUDE_NOTICE_SOURCE } from './prompt-sources.ts'
+import { ScheduledSendStore, registerScheduledSendRoute, scheduledSendMessage, scheduledSendWaker } from './scheduled-sends.ts'
 import { LoopStore } from './loop-store.ts'
 import { ClaudeHostJobs } from './host-jobs.ts'
 import { createPresetModelSync, type ModelSelection } from './preset-model-sync.ts'
@@ -398,6 +397,15 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     file: dshHomePath('plugins', 'dsh-claude', 'loops.json'),
     logger: { warn: message => { ctx.logger.warn(message) } },
   })
+  /** Whether Claude Code runs the session, or ran it before the Host was last started. */
+  const isClaudeSession = (sessionId: string): boolean => {
+    const agent = ctx.agents.get(sessionId as never)
+    return agent === undefined ? sidecar.hasRecord(sessionId) : ctx.agentPresets.composedPreset(agent.ctx) === CLAUDE_CODE_PRESET_ID
+  }
+  const messageTools = messageSessionTools({
+    knows: isClaudeSession,
+    send: (from, to, text) => scheduledSends.relay(from, to, text),
+  })
   const supervisor = new ClaudeSupervisor({
     runtime: subprocess,
     regionGate,
@@ -418,6 +426,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       // A Host whose tool registry cannot list a session's tools leaves the
       // bridge empty; say so in the log instead of failing the session.
       message => { ctx.logger.warn(message) },
+      messageTools(sessionId),
     ),
     // Claude's task list mirrored into the Timeline tree (timeline-sync.ts).
     dshToolCall: sessionId => dshToolCaller(ctx.get('tools') as DshToolRegistry | undefined, () => ctx.agents.get(sessionId as never)),
@@ -789,13 +798,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   const wakeForScheduledSend = scheduledSendWaker({
     resume: async sessionId => { await ensureAgent(ctx, sessionId) },
-    cancelAll: sessionId => { for (const send of scheduledSends.list(sessionId)) scheduledSends.cancel(sessionId, send.id) },
+    cancelAll: sessionId => { scheduledSends.abandon(sessionId) },
     warn: message => { ctx.logger.warn(message) },
   })
   const scheduledSends = new ScheduledSendStore({
     file: dshHomePath('plugins', 'dsh-claude', 'scheduled-sends.json'),
     logger: { warn: message => { ctx.logger.warn(message) } },
-    deliver: (sessionId, text, automatic) => {
+    deliver: (sessionId, text, automatic, from) => {
       const agent = ctx.agents.get(sessionId as never)
       if (agent === undefined) {
         // A session the Host has not loaded (after a restart, or never opened)
@@ -803,12 +812,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         wakeForScheduledSend(sessionId)
         return 'unavailable'
       }
-      agent.followup({
-        id: randomUUID() as never,
-        role: 'user' as const,
-        source: automatic ? { kind: CLAUDE_NOTICE_SOURCE } as never : { kind: 'user' as const },
-        content: [{ type: 'text' as const, text }],
-      })
+      agent.followup(scheduledSendMessage(text, automatic, from))
       return 'sent'
     },
   })
@@ -1117,8 +1121,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     })
     // A session the Host has not loaded takes a send if Claude Code ran it; the
     // send wakes it when due. Resuming here would outlast the route's budget.
-    registerScheduledSendRoute(webCtx, scheduledSends, sessionId =>
-      webCtx.agents.get(sessionId as never) === undefined ? sidecar.hasRecord(sessionId) : ownsClaudeSession(sessionId))
+    registerScheduledSendRoute(webCtx, scheduledSends, isClaudeSession)
   })
 }
 

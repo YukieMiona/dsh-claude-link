@@ -3,8 +3,10 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { CLAUDE_SCHEDULED_SEND_PATH } from './constants.ts'
 import { registerPluginRoute, type PluginRouteIo } from './http.ts'
+import { CLAUDE_NOTICE_SOURCE, sessionMessageSource } from './prompt-sources.ts'
 
 /** A message the user asked to have sent to a session later.
  *
@@ -22,6 +24,8 @@ export interface ScheduledSend {
   /** A script sends it: DSH draws a notice, and Claude reads that it is not
    *  from the owner. */
   automatic?: true
+  /** The session whose agent sent it (message-session.ts). */
+  from?: string
   createdAt: number
 }
 
@@ -32,6 +36,8 @@ export interface ScheduledSendView {
   repeatMs?: number
   /** Due, but the session has no live agent yet; sent as soon as it has one. */
   waiting?: boolean
+  /** The session whose agent sent it. */
+  from?: string
 }
 
 export const SCHEDULED_SEND_MAX_TEXT_CHARS = 8_000
@@ -49,13 +55,20 @@ export const SCHEDULED_SEND_WAKE_ATTEMPTS = 3
 const MAX_BODY_BYTES = 64 * 1024
 const MAX_SESSION_ID_CHARS = 1_024
 
+/** The message a send puts into the session. Only a send of the owner has the
+ *  `user` source: Claude reads each other one as a notice. */
+export function scheduledSendMessage(text: string, automatic: boolean, from?: string): UserMessage {
+  const source = from !== undefined ? sessionMessageSource(from) : { kind: automatic ? CLAUDE_NOTICE_SOURCE : 'user' }
+  return { id: randomUUID(), role: 'user', source, content: [{ type: 'text', text }] } as unknown as UserMessage
+}
+
 export type ScheduledSendDelivery = 'sent' | 'unavailable'
 
 export interface ScheduledSendStoreOptions {
   /** The JSON file the pending sends are kept in. */
   file: string
   /** Hand one message to the session. `unavailable` keeps it for a later tick. */
-  deliver: (sessionId: string, text: string, automatic: boolean) => ScheduledSendDelivery
+  deliver: (sessionId: string, text: string, automatic: boolean, from?: string) => ScheduledSendDelivery
   now?: () => number
   logger?: { warn: (message: string) => void }
 }
@@ -66,6 +79,7 @@ function validSend(value: unknown): value is ScheduledSend {
   return typeof item.id === 'string' && typeof item.sessionId === 'string' && typeof item.text === 'string'
     && typeof item.at === 'number' && Number.isFinite(item.at)
     && typeof item.createdAt === 'number'
+    && (item.from === undefined || typeof item.from === 'string')
     && (item.repeatMs === undefined || (typeof item.repeatMs === 'number' && item.repeatMs >= SCHEDULED_SEND_MIN_REPEAT_MS))
 }
 
@@ -122,6 +136,7 @@ export class ScheduledSendStore {
         at: item.at,
         ...(item.repeatMs === undefined ? {} : { repeatMs: item.repeatMs }),
         ...(this.#waiting.has(item.id) ? { waiting: true } : {}),
+        ...(item.from === undefined ? {} : { from: item.from }),
       }))
   }
 
@@ -130,7 +145,7 @@ export class ScheduledSendStore {
     return this.#sends.some(item => item.sessionId === sessionId)
   }
 
-  add(sessionId: string, text: string, at: number, repeatMs?: number, automatic = false): ScheduledSend | 'invalid' | 'full' {
+  add(sessionId: string, text: string, at: number, repeatMs?: number, automatic = false, from?: string): ScheduledSend | 'invalid' | 'full' {
     const now = this.#now()
     const trimmed = text.trim()
     if (trimmed.length === 0 || trimmed.length > SCHEDULED_SEND_MAX_TEXT_CHARS) return 'invalid'
@@ -145,6 +160,7 @@ export class ScheduledSendStore {
       at: Math.max(at, now),
       ...(repeatMs === undefined ? {} : { repeatMs: Math.round(repeatMs) }),
       ...(automatic ? { automatic: true } : {}),
+      ...(from === undefined ? {} : { from }),
       createdAt: now,
     }
     this.#sends.push(send)
@@ -161,6 +177,30 @@ export class ScheduledSendStore {
     return true
   }
 
+  /** Drop every send of a session that DSH cannot load. An agent that wrote to
+   *  it gets a notice, because it was told that the message is on its way. */
+  abandon(sessionId: string): void {
+    const gone = this.#sends.filter(item => item.sessionId === sessionId)
+    for (const send of gone) this.cancel(sessionId, send.id)
+    this.#tellSenders(sessionId, gone)
+  }
+
+  #tellSenders(sessionId: string, gone: readonly ScheduledSend[]): void {
+    for (const from of new Set(gone.flatMap(send => send.from === undefined ? [] : [send.from]))) {
+      const told = this.add(from, `DSH could not load ${sessionId}. Your message to it was not delivered.`, this.#now(), undefined, true)
+      if (typeof told === 'string') this.#logger?.warn(`dsh-claude: ${from} was not told that its message to ${sessionId} is lost: ${told}`)
+    }
+  }
+
+  /** Pass a message of one session's agent to another session now, or as soon
+   *  as the Host has loaded it. */
+  relay(from: string, to: string, text: string): 'sent' | 'waiting' | 'refused' {
+    const send = this.add(to, text, this.#now(), undefined, false, from)
+    if (typeof send === 'string') return 'refused'
+    this.tick()
+    return this.#sends.includes(send) ? 'waiting' : 'sent'
+  }
+
   /** Send everything that is due. Returns how many messages went out. */
   tick(): number {
     const now = this.#now()
@@ -170,7 +210,7 @@ export class ScheduledSendStore {
       if (send.at > now) continue
       let outcome: ScheduledSendDelivery
       try {
-        outcome = this.#deliver(send.sessionId, send.text, send.automatic === true)
+        outcome = this.#deliver(send.sessionId, send.text, send.automatic === true, send.from)
       } catch (error) {
         this.#logger?.warn(`dsh-claude: scheduled send ${send.id} failed: ${error instanceof Error ? error.message : String(error)}`)
         outcome = 'unavailable'
@@ -180,6 +220,7 @@ export class ScheduledSendStore {
           this.#sends = this.#sends.filter(item => item !== send)
           this.#waiting.delete(send.id)
           changed = true
+          this.#tellSenders(send.sessionId, [send])
         } else {
           this.#waiting.add(send.id)
         }

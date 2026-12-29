@@ -17,6 +17,7 @@ describe('send later', () => {
     expect(sendTiming({ id: 'a', text: 'x', at: 125_000 }, 0, t)).toBe('next in 2:05')
     expect(sendTiming({ id: 'a', text: 'x', at: 125_000, repeatMs: 3_600_000 }, 0, t)).toBe('Every hour · next in 2:05')
     expect(sendTiming({ id: 'a', text: 'x', at: 1, waiting: true }, 5_000, t)).toBe('waiting for the session to open')
+    expect(sendTiming({ id: 'a', text: 'x', at: 1, waiting: true, from: 's2' }, 5_000, t)).toBe('from another session · waiting for the session to open')
     expect(localDateTime(new Date(2026, 10, 17, 9, 5).getTime())).toBe('2026-11-17T09:05')
   })
 

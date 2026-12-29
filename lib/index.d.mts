@@ -118,6 +118,7 @@ interface ClaudeLoopView {
     at: number;
     repeatMs?: number;
     waiting?: boolean;
+    from?: string;
   }[];
 }
 interface ClaudeGoalView {
