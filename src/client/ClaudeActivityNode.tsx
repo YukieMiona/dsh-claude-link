@@ -554,22 +554,24 @@ function SentMessageRow({ tool, to, message, t }: { tool: ClaudeTranscriptTool; 
 }
 
 /** One subagent: what it does, its state, its time and its tokens. A click
- *  opens its page; a subagent that is not on the task board opens in place. */
+ *  opens its page. A call that failed opens in place, because only its result
+ *  says why; so does a call whose subagent is not known. */
 function SubagentRow({ tool, t }: { tool: ClaudeTranscriptTool; t: Translate }) {
   const [open, setOpen] = useState(false)
   const openAgent = useContext(ClaudeOpenAgentContext)
   const { agent } = tool
   const refused = tool.isError === true || tool.phase === 'failed'
-  const running = !refused && (agent === undefined ? tool.phase === 'started' || tool.phase === 'updated' : agent.status === 'running')
+  const running = !refused && (agent?.status === undefined ? tool.phase === 'started' || tool.phase === 'updated' : agent.status === 'running')
   const failed = refused || agent?.status === 'failed'
   const stopped = !failed && (agent?.status === 'stopped' || agent?.status === 'killed')
   const usage = agent?.usage
   const facts = [
-    failed ? t('failed') : stopped ? t('teamStatusStopped') : undefined,
+    // The description of a refused call already says that it failed.
+    refused ? undefined : failed ? t('failed') : stopped ? t('teamStatusStopped') : undefined,
     usage?.durationMs === undefined || usage.durationMs <= 0 ? undefined : formatTurnDuration(usage.durationMs),
     usage?.totalTokens === undefined || usage.totalTokens <= 0 ? undefined : t('turnUsageTokens', { count: formatTokenCount(usage.totalTokens) }),
   ].filter(fact => fact !== undefined)
-  const page = agent === undefined || openAgent === undefined ? undefined : () => { openAgent(agent.taskId) }
+  const page = refused || agent === undefined || openAgent === undefined ? undefined : () => { openAgent(agent.taskId) }
   return (
     <DisclosureRow
       rowClassName="dsh-claude-flow-row"
@@ -620,8 +622,20 @@ export function ClaudeTranscriptToolGroup({
   const running = tools.some(tool => tool.phase === 'started' || tool.phase === 'updated')
   const summary = tools.length === 1 ? t('usedTool') : t('usedTools', { count: tools.length })
   const hasDiff = additions !== undefined || deletions !== undefined
-  if (tools.every(tool => TASK_TOOL_NAMES.has(tool.toolName))) {
-    return <>{tools.map(tool => <SubagentRow key={tool.toolUseId} tool={tool} t={t} />)}</>
+  const subagents = tools.filter(tool => TASK_TOOL_NAMES.has(tool.toolName))
+  if (subagents.length > 0) {
+    const others = tools.filter(tool => !TASK_TOOL_NAMES.has(tool.toolName))
+    return (
+      <>
+        {others.length === 0 ? null : (
+          <ClaudeTranscriptToolGroup tools={others} t={t}
+            {...(additions === undefined ? {} : { additions })}
+            {...(deletions === undefined ? {} : { deletions })}
+            {...(onBackground === undefined ? {} : { onBackground })} />
+        )}
+        {subagents.map(tool => <SubagentRow key={tool.toolUseId} tool={tool} t={t} />)}
+      </>
+    )
   }
   const sent = tools.map(tool => ({ tool, message: sentMessage(tool) }))
   if (sent.every(({ message }) => message !== undefined)) {

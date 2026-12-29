@@ -119,6 +119,15 @@ describe('a subagent call', () => {
     expect(renderToStaticMarkup(row({ agent: { taskId: 'a1', status: 'killed' } }))).toContain('Review the parser · Stopped')
   })
 
+  it('keeps its own row beside other tools', () => {
+    const markup = renderToStaticMarkup(<ClaudeTranscriptToolGroup t={t} tools={[
+      { toolUseId: 'read-1', toolName: 'Read', description: 'Read a.ts', subcalls: [], phase: 'completed' },
+      { toolUseId: 'call-1', toolName: 'Agent', description: 'Review the parser', subcalls: [], phase: 'completed', agent: { taskId: 'a1', status: 'failed' } },
+    ]} />)
+    expect(markup).toContain(en.usedTool)
+    expect(markup).toContain('Review the parser · Failed')
+  })
+
   it('opens the page of the subagent, and opens in place without one', async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     const openAgent = vi.fn()
@@ -136,6 +145,12 @@ describe('a subagent call', () => {
     await click()
     expect(openAgent).toHaveBeenCalledTimes(1)
     expect(host.textContent).toContain('Read the diff.')
+    // The reason of a failed call is only in its result.
+    await act(async () => { root.render(<ClaudeOpenAgentContext.Provider value={openAgent}>{row({ toolUseId: 'call-2', isError: true, phase: 'failed', description: 'Failed to review the parser', output: 'No such agent type.', agent: { taskId: 'a1', status: 'failed' } })}</ClaudeOpenAgentContext.Provider>) })
+    expect(host.textContent).not.toContain('· Failed')
+    await click()
+    expect(openAgent).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('No such agent type.')
     await act(async () => { root.unmount() })
     host.remove()
   })

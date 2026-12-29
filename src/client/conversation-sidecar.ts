@@ -59,7 +59,9 @@ export interface ClaudeTranscriptTool {
 export interface ClaudeAgentView {
   /** Opens the subagent's page. */
   readonly taskId: string
-  readonly status: ClaudeTaskStatus
+  /** Missing when the board no longer holds the subagent: a new Claude process
+   *  starts with an empty board. */
+  readonly status?: ClaudeTaskStatus
   readonly usage?: ClaudeTaskInfo['usage']
 }
 
@@ -911,9 +913,9 @@ function attachWorkflows(
   }
 }
 
-/** Give each Agent call its subagent from the task board, joined by the call
- *  id. A subagent that SendMessage resumed is on the board under that later
- *  call; its first call then keeps the state of its own result. */
+/** Give each Agent call its subagent from the task board. The call's result
+ *  names it too: a subagent that SendMessage resumed is on the board under that
+ *  later call, and after a new Claude process it is not on the board at all. */
 function attachAgents(
   homes: ReadonlyMap<string, { tools: ClaudeTranscriptTool[]; index: number }>,
   tasks: readonly ClaudeTaskInfo[],
@@ -921,11 +923,19 @@ function attachAgents(
   for (const [toolUseId, home] of homes) {
     const tool = home.tools[home.index]
     if (tool === undefined || !TASK_TOOL_NAMES.has(tool.toolName)) continue
+    const named = inputRecord(tool.output)?.agentId
+    const agentId = typeof named === 'string' && named !== '' ? named : undefined
     const task = tasks.find(candidate => candidate.toolUseId === toolUseId)
-    if (task === undefined) continue
+      ?? (agentId === undefined ? undefined : tasks.find(candidate => candidate.taskId === agentId))
+    const taskId = task?.taskId ?? agentId
+    if (taskId === undefined) continue
     home.tools[home.index] = {
       ...tool,
-      agent: { taskId: task.taskId, status: task.status, ...(task.usage === undefined ? {} : { usage: task.usage }) },
+      agent: {
+        taskId,
+        ...(task === undefined ? {} : { status: task.status }),
+        ...(task?.usage === undefined ? {} : { usage: task.usage }),
+      },
     }
   }
 }
