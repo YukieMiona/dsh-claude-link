@@ -275,12 +275,15 @@ describe('the diff of a checkout whose pull request is merged', () => {
 
   it('names a new file that is too large, and still shows the one after it', async () => {
     const repo = await landed()
-    await writeFile(join(repo.path, 'large.txt'), 'a long line of text\n'.repeat(5_000))
-    await writeFile(join(repo.path, 'small.txt'), 'small\n')
+    // In a new folder, so that the second look replays the files one by one.
+    await mkdir(join(repo.path, 'fresh'))
+    await writeFile(join(repo.path, 'fresh', 'large.txt'), 'a long line of text\n'.repeat(5_000))
+    await writeFile(join(repo.path, 'fresh', 'small.txt'), 'small\n')
     const service = new RepositoryStatusService(repo.runtime, 0)
     for (let look = 0; look < 2; look += 1) {
-      expect((await service.inspect(repo.path)).diff).toMatchObject({ files: 2, additions: 5_001, elided: ['large.txt'], patch: expect.stringContaining('+small') })
+      expect((await service.inspect(repo.path)).diff).toMatchObject({ files: 2, additions: 5_001, elided: ['fresh/large.txt'], patch: expect.stringContaining('+small') })
     }
+    expect(repo.started.filter(argv => argv.includes('--no-index'))).toHaveLength(2)
   })
 
   it('does not take the work that arrives during an inspection for an unchanged checkout', async () => {

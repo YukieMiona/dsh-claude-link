@@ -31,6 +31,8 @@ const MAX_BRANCHES_PER_QUERY = 50
 /** How long an unchanged checkout keeps its diff. Bounds what the key cannot
  *  see: a git setting, or an edit made and undone while the diff was read. */
 const DIFF_REUSE_MS = 60_000
+/** How long the patch of an unchanged new file is reused. */
+const NEW_FILES_REUSE_MS = 10 * 60_000
 /** How long an answer that only the files under `.git` can change is kept while
  *  those files are the same. Bounds what their stamps cannot show, such as an
  *  edit of the person's own Git configuration. Each Git process costs more
@@ -564,8 +566,10 @@ export class RepositoryStatusService {
   readonly #pullRequests = new Map<string, PullRequestLookup>()
   readonly #diffs = new Map<string, { expiresAt: number; root: string; key: string; value: RepositoryDiffStatus }>()
   /** The patch of each new file, by checkout and path. Git reads one new file
-   *  for each process, and `diffKey` cannot vouch for a new folder. */
-  readonly #newFiles = new Map<string, Map<string, { stamp: string; additions: number; patch: string; lossy: boolean }>>()
+   *  for each process, and `diffKey` cannot vouch for a new folder. A checkout
+   *  expires as a whole: Git's settings change a patch too, and a removed
+   *  worktree is never asked for again. */
+  readonly #newFiles = new Map<string, { expiresAt: number; files: Map<string, { stamp: string; additions: number; patch: string; lossy: boolean }> }>()
   /** Answers of Git that hold while the files in `key` do, by checkout and question. */
   readonly #facts = new Map<string, Map<string, { expiresAt: number; key: string; value: unknown }>>()
   readonly #places = new Map<string, { expiresAt: number; key: string; value: CheckoutPlace }>()
@@ -982,8 +986,10 @@ export class RepositoryStatusService {
     let patch = ''
     let truncated = paths.length > MAX_UNTRACKED_DIFFS
     const read = paths.slice(0, MAX_UNTRACKED_DIFFS)
-    let known = this.#newFiles.get(root)
-    if (known === undefined) this.#newFiles.set(root, known = new Map())
+    for (const [checkout, held] of this.#newFiles) if (held.expiresAt <= Date.now()) this.#newFiles.delete(checkout)
+    const held = this.#newFiles.get(root) ?? { expiresAt: Date.now() + NEW_FILES_REUSE_MS, files: new Map() }
+    this.#newFiles.set(root, held)
+    const known = held.files
     const present = new Set(read)
     for (const path of known.keys()) if (!present.has(path)) known.delete(path)
     for (const path of read) {
@@ -1019,7 +1025,8 @@ export class RepositoryStatusService {
       additions += file.additions
       patch += file.patch
       if (file.lossy) truncated = true
-      if (now !== 'absent') known.set(path, file)
+      // No header: a nested repository, whose stamp says nothing of its files.
+      if (now !== 'absent' && (start >= 0 || result.lossy)) known.set(path, file)
     }
     return { additions, files: paths.length, patch, truncated }
   }
