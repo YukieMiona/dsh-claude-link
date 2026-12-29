@@ -439,6 +439,15 @@ describe('input between Claude steps', () => {
 
   const ids = (decision: Decision) => decision.kind === 'enter' ? decision.messages.map(message => message.id) : decision.kind
 
+  it('marks a relay that a later step takes after Claude ended its turn, and not one that opens a turn', async () => {
+    const source = sessionMessageSource('session-fern')
+    const message = { ...userMessage('Late.', 'relay-late'), source } as unknown as UserMessage
+    const { agent } = stepAgent()
+    const { preStep } = mountStep({ holds: false })
+    expect(await preStep(agent, [message], 2)).toEqual({ kind: 'enter', messages: [{ ...message, source: { ...source, steered: true } }, context] })
+    expect(await preStep(agent, [message], 1)).toEqual({ kind: 'enter', messages: [message, context] })
+  })
+
   it('leaves the first step of a turn alone when the adapter holds no Claude steps', async () => {
     const { agent, nextTurn } = stepAgent()
     const { preStep, deliverSteering, dropSteps } = mountStep({ holds: false })

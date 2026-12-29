@@ -299,7 +299,11 @@ export function mountLateStepInputs(
     if (decision.kind !== 'enter') return decision
     const { agent } = event
     const sessionId = agent.id as string
-    if (!target.holdsSteps(agent)) return decision
+    if (!target.holdsSteps(agent)) {
+      // Claude's turn ended, but the Host's goes on for input that came late.
+      // Step 1 opens a turn: the Host draws a relay there as its trigger.
+      return event.step <= 1 ? decision : { ...decision, messages: decision.messages.map(steeredMessage) }
+    }
     const prompts = event.messages.filter(message => isPromptMessage(message) && !target.wasSteered(sessionId, message.id as string))
     // The same split as the steering bridge: a sentinel wakeup waits for the
     // next turn even while Claude can take input.
