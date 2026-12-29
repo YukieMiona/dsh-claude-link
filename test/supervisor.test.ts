@@ -3275,9 +3275,12 @@ describe('Claude supervisor', () => {
     const owner = fakeAgent()
     const runtime = supervisor(transport.create)
     const output = await runtime.runTurn({ agent: owner.agent, prompt: 'hello' })
+    const reported: unknown[] = []
+    runtime.subscribeTurnModel(id => { reported.push(runtime.turnModel(id)) })
     transport.queries[0]!.fail(new Error('startup failed'))
     await expect(collect(output)).rejects.not.toBeInstanceOf(ClaudeOutcomeUnknownError)
     expect(runtime.snapshots()).toHaveLength(0)
+    await vi.waitFor(() => expect(reported).toEqual([undefined]))
     await runtime.dispose()
   })
 
@@ -3591,8 +3594,13 @@ describe('Claude supervisor', () => {
       const output = await runtime.runTurn({ agent: owner.agent, prompt: 'long task', signal: controller.signal })
       const query = transport.queries[0]!
       query.interrupt.mockImplementation(() => new Promise(() => {}))
+      const reported: unknown[] = []
+      runtime.subscribeTurnModel(id => { reported.push(runtime.turnModel(id)) })
+      expect(runtime.turnModel(owner.agent.id as string)).toBeDefined()
       controller.abort()
       await expect(collect(output)).rejects.toMatchObject({ name: 'AbortError' })
+      // The page can start the next turn now, before the CLI confirms the stop.
+      expect(reported).toEqual([undefined])
       await vi.advanceTimersByTimeAsync(CLAUDE_INTERRUPT_TIMEOUT_MS)
       await vi.waitFor(() => expect(runtime.snapshots()).toHaveLength(0))
       await runtime.dispose()
@@ -4460,7 +4468,11 @@ describe('Claude supervisor', () => {
       { type: 'turn/start', data: { turn: 2 }, seq: owner.events.length, time: 3 },
       { type: 'step/start', data: { turn: 2, step: 1 }, seq: owner.events.length + 1, time: 4 },
     )
+    const reported: unknown[] = []
+    runtime.subscribeTurnModel(id => { reported.push(runtime.turnModel(id)?.effort) })
     const second = await runtime.runTurn({ agent: owner.agent, prompt: 'two', thinkingMode: 'xhigh' })
+    // The value of the turn before is gone before the new one is known.
+    expect(reported).toEqual([undefined, 'xhigh'])
     // One process, one context: effort moved through a control request rather
     // than a respawn and a resume from disk.
     expect(transport.queries).toHaveLength(1)
@@ -4469,6 +4481,7 @@ describe('Claude supervisor', () => {
     expect(runtime.snapshots()[0]).toMatchObject({ thinkingMode: 'xhigh' })
     transport.queries[0]!.push(result('two'))
     await expect(collect(second)).resolves.toContainEqual({ type: 'complete', text: 'two' })
+    await vi.waitFor(() => expect(reported).toEqual([undefined, 'xhigh', undefined]))
     await runtime.dispose()
   })
 
