@@ -1,6 +1,9 @@
+// @vitest-environment jsdom
+import { act } from 'react-dom/test-utils'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
-import { ClaudeTranscriptToolGroup, ClaudeTranscriptToolItem } from '../src/client/ClaudeActivityNode.tsx'
+import { describe, expect, it, vi } from 'vitest'
+import { ClaudeOpenAgentContext, ClaudeTranscriptToolGroup, ClaudeTranscriptToolItem } from '../src/client/ClaudeActivityNode.tsx'
 import type { ClaudeTranscriptTool } from '../src/client/conversation-sidecar.ts'
 import { en } from '../src/client/locales.ts'
 
@@ -85,5 +88,55 @@ describe('a message to another session', () => {
 
   it('keeps the tool card for a protocol message, which has no text', () => {
     expect(sent({ input: JSON.stringify({ to: 'lead', message: { type: 'shutdown_response' } }) })).toContain(en.usedTool)
+  })
+})
+
+describe('a subagent call', () => {
+  const row = (tool: Partial<ClaudeTranscriptTool>) => (
+    <ClaudeTranscriptToolGroup t={t} tools={[{
+      toolUseId: 'call-1',
+      toolName: 'Agent',
+      description: 'Review the parser',
+      subcalls: [],
+      phase: 'completed',
+      input: JSON.stringify({ description: 'Review the parser', prompt: 'Read the diff.' }),
+      ...tool,
+    }]} />
+  )
+
+  it('names the subagent, its time and its tokens without a click', () => {
+    const markup = renderToStaticMarkup(row({ agent: { taskId: 'a1', status: 'completed', usage: { durationMs: 216_000, totalTokens: 107_000 } } }))
+    expect(markup).toContain('Subagent')
+    expect(markup).toContain('Review the parser · 3m 36s · 107')
+    expect(markup).not.toContain(en.usedTool)
+  })
+
+  it('takes the state from the task board, not from the result that says "launched"', () => {
+    const running = renderToStaticMarkup(row({ agent: { taskId: 'a1', status: 'running' } }))
+    const done = renderToStaticMarkup(row({ agent: { taskId: 'a1', status: 'completed' } }))
+    expect(running).not.toBe(done)
+    expect(renderToStaticMarkup(row({ agent: { taskId: 'a1', status: 'failed' } }))).toContain('Review the parser · Failed')
+    expect(renderToStaticMarkup(row({ agent: { taskId: 'a1', status: 'killed' } }))).toContain('Review the parser · Stopped')
+  })
+
+  it('opens the page of the subagent, and opens in place without one', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const openAgent = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const click = async (): Promise<void> => {
+      await act(async () => { host.querySelector<HTMLElement>('.dsh-claude-flow-title')!.click() })
+    }
+    await act(async () => { root.render(<ClaudeOpenAgentContext.Provider value={openAgent}>{row({ agent: { taskId: 'a1', status: 'running' } })}</ClaudeOpenAgentContext.Provider>) })
+    await click()
+    expect(openAgent).toHaveBeenCalledWith('a1')
+    expect(host.textContent).not.toContain('Read the diff.')
+    await act(async () => { root.render(<ClaudeOpenAgentContext.Provider value={openAgent}>{row({})}</ClaudeOpenAgentContext.Provider>) })
+    await click()
+    expect(openAgent).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('Read the diff.')
+    await act(async () => { root.unmount() })
+    host.remove()
   })
 })
