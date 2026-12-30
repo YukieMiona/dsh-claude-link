@@ -11,6 +11,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 
 interface HandoffSessionSnapshot {
   readonly running?: boolean
+  readonly inbox?: { readonly hasUnsettled: boolean }
   readonly pendingSubmissions?: readonly unknown[]
 }
 
@@ -57,9 +58,9 @@ export function releaseAfterSubmission(reference: SessionReference, timeoutMs = 
   }
   const taken = (): boolean => {
     const snapshot = session.getSnapshot()
-    const pending = snapshot.pendingSubmissions?.length ?? 0
-    if (pending > 0) sawPending = true
-    return snapshot.running === true || (sawPending && pending === 0)
+    const pending = snapshot.inbox?.hasUnsettled ?? ((snapshot.pendingSubmissions?.length ?? 0) > 0)
+    if (pending) sawPending = true
+    return snapshot.running === true || (sawPending && !pending)
   }
   unsubscribe = session.subscribe(() => { if (taken()) release() })
   timer = setTimeout(release, timeoutMs)

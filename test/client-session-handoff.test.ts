@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { releaseAfterSubmission, retainForHandoff } from '../src/client/session-handoff.ts'
 
-function session(initial: { running?: boolean; pendingSubmissions?: readonly unknown[] }) {
+function session(initial: { running?: boolean; pendingSubmissions?: readonly unknown[]; inbox?: { hasUnsettled: boolean } }) {
   let snapshot = initial
   const listeners = new Set<() => void>()
   return {
@@ -41,6 +41,18 @@ describe('worktree session hand-off', () => {
     releaseAfterSubmission(ref)
     expect(ref.release).not.toHaveBeenCalled()
     state.set({ running: false, pendingSubmissions: [] })
+    expect(ref.release).toHaveBeenCalledOnce()
+    expect(state.listeners.size).toBe(0)
+  })
+
+  it('releases when the reconciled inbox drains without a running update', () => {
+    vi.useFakeTimers()
+    const state = session({ running: false, inbox: { hasUnsettled: false } })
+    const ref = reference(state)
+    releaseAfterSubmission(ref)
+    state.set({ running: false, inbox: { hasUnsettled: true } })
+    expect(ref.release).not.toHaveBeenCalled()
+    state.set({ running: false, inbox: { hasUnsettled: false } })
     expect(ref.release).toHaveBeenCalledOnce()
     expect(state.listeners.size).toBe(0)
   })
