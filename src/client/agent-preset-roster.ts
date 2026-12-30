@@ -7,12 +7,11 @@
  *  or replacing the label would quietly downgrade every other preset's name.
  */
 
-/** The roster fields the label reads. Declared structurally rather than
- *  imported from the apiproxy package's deep path: this is a wire shape, and
- *  the label only ever reads these four. */
+/** A session can retain the id of a preset that the Host replaced. */
 export interface AgentPresetRow {
   readonly id: string
-  readonly trust: 'system' | 'user'
+  readonly displayId?: string
+  readonly trust?: 'system' | 'user'
   readonly name?: string
   readonly description?: string
 }
@@ -28,12 +27,14 @@ export interface PresetDisplayText {
  *  a lookup into the Host's own `settings.agentPreset` namespace; an id absent
  *  here (this plugin's preset included) falls through to file metadata, which
  *  is what the Host does too. */
-const BUILT_IN_KEYS: Readonly<Record<string, { readonly name: string; readonly description: string }>> = {
-  standard: { name: 'presetStandardName', description: 'presetStandardDescription' },
-  code: { name: 'presetCodeName', description: 'presetCodeDescription' },
-  minimal: { name: 'presetMinimalName', description: 'presetMinimalDescription' },
-  cordis: { name: 'presetCordisName', description: 'presetCordisDescription' },
-}
+const BUILT_IN_KEYS = new Map([
+  ['standard', ['presetStandard']],
+  ['chat', ['presetChat']],
+  ['ptc', ['presetAgent', 'presetPtc']],
+  ['code', ['presetCode']],
+  ['minimal', ['presetMinimal']],
+  ['cordis', ['presetCordis']],
+])
 
 /** A locale lookup that reports a miss by echoing the key back. */
 export type HostTranslate = (key: string) => string
@@ -47,12 +48,15 @@ export type HostTranslate = (key: string) => string
  * @returns the name to render and the description to put in the tooltip.
  */
 export function presetDisplayText(row: AgentPresetRow | undefined, presetId: string, hostT: HostTranslate): PresetDisplayText {
-  const keys = row?.trust === 'system' ? BUILT_IN_KEYS[row.id] : undefined
-  if (keys !== undefined) {
-    const name = hostT(keys.name)
-    const description = hostT(keys.description)
-    // A missing dictionary entry echoes its key; that is not display copy.
-    if (name !== keys.name) return { name, ...(description === keys.description ? {} : { description }) }
+  // Rosters without a trust field identify shipped modes by the absence of a name.
+  const builtIn = row && (row.trust === 'system' || (row.trust === undefined && row.name === undefined))
+  if (builtIn) {
+    for (const prefix of BUILT_IN_KEYS.get(row.displayId ?? row.id) ?? []) {
+      const name = hostT(`${prefix}Name`)
+      if (name === `${prefix}Name`) continue
+      const description = hostT(`${prefix}Description`)
+      return { name, ...(description === `${prefix}Description` ? {} : { description }) }
+    }
   }
   return {
     name: row?.name ?? presetId,
@@ -62,7 +66,10 @@ export function presetDisplayText(row: AgentPresetRow | undefined, presetId: str
 
 /** The roster read, published as a snapshot source. */
 export interface AgentPresetRosterApi {
-  list(): Promise<{ ok: true; value: { presets: readonly AgentPresetRow[] } } | { ok: false }>
+  list(): Promise<{ ok: true; value: {
+    presets: readonly AgentPresetRow[]
+    unavailable?: Readonly<Record<string, AgentPresetRow>>
+  } } | { ok: false }>
 }
 
 export class AgentPresetRoster {
@@ -84,7 +91,11 @@ export class AgentPresetRoster {
       try {
         const response = await this.#api.list()
         if (!response.ok) return
-        this.#rows = response.value.presets
+        const { presets, unavailable } = response.value
+        this.#rows = unavailable === undefined ? presets : [
+          ...presets,
+          ...Object.entries(unavailable).map(([id, row]) => ({ ...row, id, displayId: row.id })),
+        ]
         for (const listener of this.#listeners) listener()
       } catch {
         // A roster that never arrives is a naming downgrade, not an error the

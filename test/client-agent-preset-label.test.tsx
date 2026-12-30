@@ -47,6 +47,15 @@ describe('preset display text', () => {
     })
   })
 
+  it.each([
+    ['presetPtcName', 'PTC mode'],
+    ['presetAgentName', 'Agent mode'],
+  ])('uses the active dictionary for the built-in ptc row: %s', (key, name) => {
+    const lookup = (id: string) => id === key ? name : id
+    expect(presetDisplayText({ id: 'ptc' }, 'ptc', lookup)).toEqual({ name })
+    expect(presetDisplayText({ id: 'ptc', name: 'Custom' }, 'ptc', lookup)).toEqual({ name: 'Custom' })
+  })
+
   it('falls back to file metadata for presets the Host does not ship copy for', () => {
     const row: AgentPresetRow = { id: 'claude', trust: 'system', name: 'Claude', description: 'Use the local Claude Code.' }
 
@@ -106,6 +115,18 @@ describe('Claude agent preset label', () => {
 })
 
 describe('agent preset roster', () => {
+  it('uses the replacement label for a recorded mode the picker no longer offers', async () => {
+    const roster = new AgentPresetRoster({ list: async () => ({ ok: true, value: {
+      presets: [{ id: 'ptc' }], unavailable: { standard: { id: 'standard' }, cordis: { id: 'standard' } },
+    } }) })
+    roster.load()
+    await vi.waitFor(() => { expect(roster.getSnapshot()).not.toHaveLength(0) })
+    for (const id of ['standard', 'cordis']) {
+      const row = roster.getSnapshot().find(item => item.id === id)
+      expect(presetDisplayText(row, id, key => key === 'presetStandardName' ? 'Legacy mode' : key)).toEqual({ name: 'Legacy mode' })
+    }
+  })
+
   it('publishes the rows a successful read returned', async () => {
     const list = vi.fn().mockResolvedValue({ ok: true, value: { presets: [{ id: 'claude', trust: 'system' }] } })
     const roster = new AgentPresetRoster({ list })
